@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -190,18 +191,17 @@ private fun SceneEditor(
                 SpeakerPicker("Main room (plays the music)", leader, rooms, onSelect = { leader = it; it?.let { l -> members.remove(l.uuid) } })
                 Text("Also play in", style = MaterialTheme.typography.labelLarge)
                 rooms.filter { it.uuid != leader?.uuid }.forEach { r ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = members[r.uuid] == true, onCheckedChange = { members[r.uuid] = it })
+                    CheckRow(members[r.uuid] == true, { members[r.uuid] = it }) {
                         Text(r.roomName, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 Text("Volumes (leave unticked to keep as is)", style = MaterialTheme.typography.labelLarge)
                 (listOfNotNull(leader) + rooms.filter { members[it.uuid] == true && it.uuid != leader?.uuid }).forEach { r ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = r.uuid in volumes, onCheckedChange = { on -> if (on) volumes[r.uuid] = 25f else volumes.remove(r.uuid) })
+                        Checkbox(checked = r.uuid in volumes, onCheckedChange = { on -> if (on) volumes[r.uuid] = 25f else volumes.remove(r.uuid) }, modifier = Modifier.described("Set the volume of ${r.roomName}"))
                         Text(r.roomName, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(88.dp))
                         Slider(value = volumes[r.uuid] ?: 25f, onValueChange = { volumes[r.uuid] = it }, valueRange = 0f..100f, enabled = r.uuid in volumes, modifier = Modifier.weight(1f).semantics { contentDescription = "${r.roomName} scene volume" })
-                        Text(volumes[r.uuid]?.toInt()?.toString() ?: "–", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(28.dp))
+                        Text(volumes[r.uuid]?.toInt()?.toString() ?: "–", style = MaterialTheme.typography.labelMedium, modifier = Modifier.widthIn(min = 28.dp))
                     }
                 }
                 // Saved speakers that aren't in the list right now (not scanned yet) keep their volume.
@@ -210,10 +210,10 @@ private fun SceneEditor(
                     Text("Other speakers' volumes (set after the Sonos steps, without review)", style = MaterialTheme.typography.labelLarge)
                     otherRows.forEach { (key, label) ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = key in otherVolumes, onCheckedChange = { on -> if (on) otherVolumes[key] = 25f else otherVolumes.remove(key) })
+                            Checkbox(checked = key in otherVolumes, onCheckedChange = { on -> if (on) otherVolumes[key] = 25f else otherVolumes.remove(key) }, modifier = Modifier.described("Set the volume of $label"))
                             Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(88.dp), maxLines = 2)
                             Slider(value = otherVolumes[key] ?: 25f, onValueChange = { otherVolumes[key] = it }, valueRange = 0f..100f, enabled = key in otherVolumes, modifier = Modifier.weight(1f).semantics { contentDescription = "$label scene volume" })
-                            Text(otherVolumes[key]?.toInt()?.toString() ?: "–", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(28.dp))
+                            Text(otherVolumes[key]?.toInt()?.toString() ?: "–", style = MaterialTheme.typography.labelMedium, modifier = Modifier.widthIn(min = 28.dp))
                         }
                     }
                 }
@@ -222,10 +222,7 @@ private fun SceneEditor(
                     FilterChip(selected = favorite == null, onClick = { favorite = null }, label = { Text("Nothing") })
                     favorites.forEach { f -> FilterChip(selected = favorite?.uri == f.uri, onClick = { favorite = SceneFavorite.of(f) }, label = { Text(f.title) }) }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Remind me", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                    androidx.compose.material3.Switch(checked = remind, onCheckedChange = { remind = it })
-                }
+                SwitchRow(remind, { remind = it }) { Text("Remind me", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f)) }
                 if (remind) {
                     androidx.compose.material3.TimeInput(state = reminderTime)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

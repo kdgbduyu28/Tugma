@@ -12,6 +12,7 @@ import com.timborja.tugma.upnp.demo.FakeDlnaHousehold
 import com.timborja.tugma.upnp.dlna.DlnaClient
 import com.timborja.tugma.upnp.dlna.DlnaDiscovery
 import com.timborja.tugma.upnp.dlna.DlnaRenderer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,12 +40,18 @@ class DlnaRepository(
     private fun client() = DlnaClient(if (demo) LoggingTransport(fake, log) else realTransport)
 
     override suspend fun refresh() = mutex.withLock {
+        val forDemo = demo
         _summaries.update { it.copy(loading = true, error = null) }
         try {
             val found = DlnaDiscovery(client(), if (demo) fake else realDiscoverer).discover()
+            if (demo != forDemo) return@withLock // demo mode was switched meanwhile; these belong to the other list
             renderers.value = found
             _summaries.value = SourceState(speakers = found.map { it.toSummary() }, loadedOnce = true)
+        } catch (e: CancellationException) {
+            _summaries.update { it.copy(loading = false) }
+            throw e
         } catch (e: Exception) {
+            if (demo != forDemo) return@withLock
             _summaries.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName, loadedOnce = true) }
         }
     }

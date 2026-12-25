@@ -3,18 +3,15 @@ package com.timborja.tugma.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -81,7 +78,7 @@ fun LinkplayExtrasSection(id: String, onMessage: (String) -> Unit) {
     val presets = vm.presets
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (presets.isNullOrEmpty()) {
-            (1..6).forEach { n -> AssistChip(onClick = { vm.play(n, "preset $n") }, label = { Text("$n") }) }
+            (1..6).forEach { n -> AssistChip(onClick = { vm.play(n, "preset $n") }, modifier = Modifier.described("Preset $n"), label = { Text("$n") }) }
         } else {
             presets.forEach { p -> AssistChip(onClick = { vm.play(p.number, p.name) }, label = { Text("${p.number}. ${p.name}") }) }
         }
@@ -113,9 +110,8 @@ fun LinkplayExtrasSection(id: String, onMessage: (String) -> Unit) {
 
     val eq = vm.eqOn ?: return
     SectionLabel("Speaker EQ (experimental)")
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    SwitchRow(eq, vm::setEq) {
         Text("EQ", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        Switch(checked = eq, onCheckedChange = vm::setEq)
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         vm.eqPresets.forEach { name -> FilterChip(selected = false, onClick = { vm.loadEq(name) }, label = { Text(name) }) }

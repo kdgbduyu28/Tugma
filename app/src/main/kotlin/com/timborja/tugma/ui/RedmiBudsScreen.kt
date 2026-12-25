@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -22,7 +22,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,6 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -52,9 +54,12 @@ import com.timborja.tugma.bt.redmibuds.RedmiConfig
 import com.timborja.tugma.bt.redmibuds.TapType
 import com.timborja.tugma.sonos.Issue
 import com.timborja.tugma.sonos.Severity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class RedmiBudsViewModel(private val c: AppContainer, val address: String, name: String) : ViewModel() {
     var model by mutableStateOf(c.redmi.modelFor(address, name))
@@ -63,6 +68,7 @@ class RedmiBudsViewModel(private val c: AppContainer, val address: String, name:
         private set
     var message by mutableStateOf<String?>(null)
     private var device: RedmiBudsDevice? = null
+    private var connection: Job? = null
     private val idle = MutableStateFlow(RedmiBudsState())
     var state: StateFlow<RedmiBudsState> by mutableStateOf(idle)
         private set
@@ -77,20 +83,28 @@ class RedmiBudsViewModel(private val c: AppContainer, val address: String, name:
 
     fun connect() {
         val m = model ?: return
+        disconnect()
         connecting = true
-        viewModelScope.launch {
-            runCatching { c.redmi.connect(address, m) }
-                .onSuccess { d ->
-                    device = d
-                    state = d.state
-                    d.start(viewModelScope)
-                }
-                .onFailure { message = "Couldn't connect: ${it.message}" }
+        connection = viewModelScope.launch {
+            try {
+                val d = c.redmi.connect(address, m)
+                device = d
+                state = d.state
+                d.start(viewModelScope)
+            } catch (e: CancellationException) {
+                throw e // disconnect() already reset everything
+            } catch (e: Exception) {
+                message = "Couldn't connect: ${e.message}"
+            }
             connecting = false
         }
     }
 
+    /** Also gives up on a connection that's still being made, so it can't attach later with the old model. */
     fun disconnect() {
+        connection?.cancel()
+        connection = null
+        connecting = false
         device?.close()
         device = null
         state = idle
@@ -161,11 +175,16 @@ fun RedmiBudsScreen(address: String, name: String, onBack: () -> Unit) {
 @Composable
 private fun RedmiSettings(vm: RedmiBudsViewModel, s: RedmiBudsState, m: RedmiBudsModel) {
     SectionLabel("Battery")
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Bud("Left", s.left)
         Bud("Right", s.right)
         Bud("Case", s.case)
     }
+    Text(
+        "After you change something, Tugma shows what it sent. The earbuds don't confirm every change.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 
     if (m.ambientModes.isNotEmpty()) {
         SectionLabel("Noise control")
@@ -195,9 +214,18 @@ private fun RedmiSettings(vm: RedmiBudsViewModel, s: RedmiBudsState, m: RedmiBud
             Text("Custom curve" + (s.eqCurve?.let { " · on earbuds: ${it.joinToString(" ")}" } ?: ""), style = MaterialTheme.typography.titleSmall)
             RedmiConfig.EQ_BANDS_HZ.forEachIndexed { i, hz ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (hz >= 1000) "${hz / 1000}k" else "$hz", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(48.dp))
-                    Slider(value = vm.customEq[i].toFloat(), onValueChange = { vm.customEq[i] = it.toInt() }, valueRange = -6f..6f, steps = 11, modifier = Modifier.weight(1f))
-                    Text("%+d".format(vm.customEq[i]), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(36.dp))
+                    Text(if (hz >= 1000) "${hz / 1000}k" else "$hz", style = MaterialTheme.typography.labelMedium, modifier = Modifier.widthIn(min = 48.dp))
+                    Slider(
+                        value = vm.customEq[i].toFloat(),
+                        onValueChange = { vm.customEq[i] = it.roundToInt() },
+                        valueRange = -6f..6f,
+                        steps = 11,
+                        modifier = Modifier.weight(1f).semantics {
+                            contentDescription = "$hz hertz"
+                            stateDescription = "%+d".format(vm.customEq[i])
+                        },
+                    )
+                    Text("%+d".format(vm.customEq[i]), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium, modifier = Modifier.widthIn(min = 36.dp))
                 }
             }
             Button(onClick = { vm.act { setCustomEq(vm.customEq.toList()) } }) { Text("Send custom EQ") }
@@ -206,8 +234,8 @@ private fun RedmiSettings(vm: RedmiBudsViewModel, s: RedmiBudsState, m: RedmiBud
 
     if (m.toggles.isNotEmpty() || m.earDetection) {
         SectionLabel("Settings")
-        if (m.earDetection) ToggleRow("Pause when an earbud is removed", s.earDetection == true) { on -> vm.act { setEarDetection(on) } }
-        m.toggles.forEach { t -> ToggleRow(t.label, s.toggles[t] == true) { on -> vm.act { setToggle(t, on) } } }
+        if (m.earDetection) ToggleRow("Pause when an earbud is removed", s.earDetection) { on -> vm.act { setEarDetection(on) } }
+        m.toggles.forEach { t -> ToggleRow(t.label, s.toggles[t]) { on -> vm.act { setToggle(t, on) } } }
     }
 
     if (m.gestures.isNotEmpty() || m.longPressActions.isNotEmpty()) {
@@ -216,7 +244,7 @@ private fun RedmiSettings(vm: RedmiBudsViewModel, s: RedmiBudsState, m: RedmiBud
         val rows = m.gestures.map { (tap, actions) -> tap to actions.map { it.code to it.label } } +
             listOfNotNull(m.longPressActions.takeIf { it.isNotEmpty() }?.let { a -> TapType.LONG to a.map { it.code to it.label } })
         rows.forEach { (tap, choices) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
                 Text(tap.label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 BudSide.entries.forEach { side ->
                     ChoiceMenu(side.name.first() + side.name.drop(1).lowercase(), s.gestures[tap to side], choices) { code -> vm.act { setGesture(tap, side, code) } }
@@ -225,7 +253,7 @@ private fun RedmiSettings(vm: RedmiBudsViewModel, s: RedmiBudsState, m: RedmiBud
         }
         val cycling = BudSide.entries.filter { s.gestures[TapType.LONG to it] == LongGestureAction.AMBIENT_SOUND_CONTROL.code }
         if (m.ambientCycles.isNotEmpty() && cycling.isNotEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
                 Text("Long press cycles", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 cycling.forEach { side ->
                     ChoiceMenu(side.name.first() + side.name.drop(1).lowercase(), s.ambientCycle[side]?.code, m.ambientCycles.map { it.code to it.label }) { code ->
@@ -251,17 +279,23 @@ private fun RedmiSettings(vm: RedmiBudsViewModel, s: RedmiBudsState, m: RedmiBud
 
 @Composable
 private fun Bud(label: String, b: BudBattery?) {
-    Column {
+    Column(Modifier.semantics(mergeDescendants = true) { }) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(b?.let { "${it.level}%" + if (it.charging) " ⚡" else "" } ?: "–", style = MaterialTheme.typography.titleMedium)
+        Text(
+            b?.let { "${it.level}%" + if (it.charging) " · charging" else "" } ?: "–",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = if (b == null) Modifier.described("unknown") else Modifier,
+        )
     }
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
+private fun ToggleRow(label: String, checked: Boolean?, onChange: (Boolean) -> Unit) {
+    SwitchRow(checked == true, onChange) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            if (checked == null) Text("The earbuds haven't reported this one", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -271,7 +305,7 @@ private fun ChoiceMenu(side: String, current: Int?, choices: List<Pair<Int, Stri
     var open by remember { mutableStateOf(false) }
     Box {
         TextButton(onClick = { open = true }) {
-            Text("$side: " + (choices.firstOrNull { it.first == current }?.second ?: current?.let { "0x%02X".format(it) } ?: "?"), style = MaterialTheme.typography.labelLarge)
+            Text("$side: " + (choices.firstOrNull { it.first == current }?.second ?: current?.let { "0x%02X".format(it) } ?: "unknown"), style = MaterialTheme.typography.labelLarge)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             choices.forEach { (code, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { open = false; onPick(code) }) }

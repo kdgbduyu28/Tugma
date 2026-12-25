@@ -79,6 +79,45 @@ class EqTest {
     }
 
     @Test
+    fun `broken numbers in an import are skipped, not fatal`() {
+        val r = AutoEqImport.parse(
+            """
+            Preamp: -1.2.3 dB
+            Filter 1: ON PK Fc 1000 Hz Gain 3.0 dB Q 1.0
+            Filter 2: ON PK Fc 1.2.3 Hz Gain 3.0 dB Q 1.0
+            Filter 3: ON PK Fc 0 Hz Gain 3.0 dB Q 1.0
+            Filter 4: ON PK Fc 24000 Hz Gain 3.0 dB Q 1.0
+            Filter 5: ON PK Fc 500 Hz Gain 9000 dB Q 1.0
+            """.trimIndent(),
+            "autoeq:x", "Broken",
+        )
+        assertEquals(4, r.warnings.size)
+        assertEquals(0.0, r.profile.preampDb)
+        near(3.0, EqMath.gainAt(r.profile.bands, 1000.0), 0.05)
+        val g = AutoEqImport.parse("GraphicEQ: 20 NaN; 100 1; Infinity 2; 1000 2; 5000 Infinity", "autoeq:y", "Broken").profile
+        assertTrue(g.bands.all { it.gainDb.isFinite() })
+        near(2.0, EqMath.gainAt(g.bands, 1000.0), 0.01)
+    }
+
+    @Test
+    fun `restored libraries lose only the profiles that can't be used`() {
+        val good = EqProfile("user:1", "Good", -2.0, EqMath.flat())
+        val messy = EqProfile("user:2", "Messy", Double.NaN, listOf(EqBand(1000.0, 99.0), EqBand(-5.0, 1.0), EqBand(100.0, 1.0), EqBand(100.0, 2.0)))
+        val lib = EqLibrary(
+            profiles = listOf(
+                good, messy, good.copy(name = "Same id"), good.copy(id = "user:3", bands = emptyList()),
+                good.copy(id = EqPresets.FLAT.id), good.copy(id = "user:4", bands = List(500) { EqBand(20.0 + it, 0.0) }),
+            ),
+            assignments = mapOf("wired" to "user:1"),
+        ).sanitized()
+        assertEquals(listOf("Good", "Messy"), lib.profiles.map { it.name })
+        assertEquals(listOf(EqBand(100.0, 1.0), EqBand(1000.0, EqMath.MAX_GAIN)), lib.profiles[1].bands)
+        assertEquals(0.0, lib.profiles[1].preampDb)
+        assertEquals("Good", lib.profileFor("wired").name)
+        assertEquals(lib, lib.sanitized())
+    }
+
+    @Test
     fun `library assignments and removal`() {
         val mine = EqProfile("user:1", "Mine", -2.0, EqMath.flat().mapIndexed { i, b -> b.copy(gainDb = i.toDouble()) })
         var lib = EqLibrary().upsert(mine).assign("bt:AA:BB", "user:1").copy(defaultProfileId = "preset:bass")

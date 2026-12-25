@@ -3,16 +3,19 @@ package com.timborja.tugma.upnp
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import org.xml.sax.InputSource
+import java.io.IOException
 import java.io.StringReader
 import javax.xml.parsers.DocumentBuilderFactory
 
 /** Tiny DOM helper. javax.xml ships with both Android and the JVM, so there are no extra dependencies. */
 object Xml {
     fun parse(xml: String): Element {
+        // Speakers never send DTDs. Android's parser ignores the features below, so refuse them here as well.
+        if (xml.contains("<!DOCTYPE", ignoreCase = true)) throw IOException("Refusing XML with a DOCTYPE")
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             isExpandEntityReferences = false
-            // Speakers never send DTDs; refuse them so a hostile device can't do XXE tricks.
+            // So a hostile device can't do XXE tricks.
             trySetFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
             trySetFeature("http://xml.org/sax/features/external-general-entities", false)
             trySetFeature("http://xml.org/sax/features/external-parameter-entities", false)

@@ -38,7 +38,7 @@
     <ImageButton
         android:id="@+id/widget_vol_down"
         android:layout_width="40dp"
-        android:layout_height="40dp"
+        android:layout_height="match_parent"
         android:background="@android:color/transparent"
         android:contentDescription="@string/widget_volume_down"
         android:src="@drawable/ic_widget_minus" />
@@ -46,7 +46,7 @@
     <ImageButton
         android:id="@+id/widget_play"
         android:layout_width="44dp"
-        android:layout_height="44dp"
+        android:layout_height="match_parent"
         android:background="@android:color/transparent"
         android:contentDescription="@string/widget_play_pause"
         android:src="@android:drawable/ic_media_play" />
@@ -54,7 +54,7 @@
     <ImageButton
         android:id="@+id/widget_next"
         android:layout_width="40dp"
-        android:layout_height="40dp"
+        android:layout_height="match_parent"
         android:background="@android:color/transparent"
         android:contentDescription="@string/widget_next"
         android:src="@android:drawable/ic_media_next" />
@@ -62,7 +62,7 @@
     <ImageButton
         android:id="@+id/widget_vol_up"
         android:layout_width="40dp"
-        android:layout_height="40dp"
+        android:layout_height="match_parent"
         android:background="@android:color/transparent"
         android:contentDescription="@string/widget_volume_up"
         android:src="@drawable/ic_widget_plus" />

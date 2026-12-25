@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.edit
 import com.timborja.tugma.R
 import com.timborja.tugma.TugmaApp
+import com.timborja.tugma.remote.SleepTimers
 import com.timborja.tugma.sonos.ScenePlanner
 import com.timborja.tugma.sonos.SonosScene
 import kotlinx.coroutines.CoroutineScope
@@ -73,10 +74,17 @@ object SceneReminders {
     }
 }
 
-/** Alarms don't survive a reboot or update; this puts the reminders back. Exported, but only reschedules. */
+/**
+ * Alarms don't survive a reboot or update; this puts reminders and sleep timers back. Reminders are also
+ * moved when the clock or time zone changes. Exported, but only reschedules.
+ */
 class SceneBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> SleepTimers.restore(context)
+            Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED -> Unit
+            else -> return
+        }
         SceneReminders.reschedule(context, (context.applicationContext as TugmaApp).container.scenes.scenes.value)
     }
 }
@@ -93,6 +101,8 @@ class SceneReminderReceiver : BroadcastReceiver() {
             }
             SceneReminders.ACTION_APPLY -> {
                 val scene = c.scenes.scenes.value.firstOrNull { it.id == intent.getStringExtra(SceneReminders.EXTRA_ID) } ?: return
+                // Takes the Apply button away, so a second tap can't send the plan twice.
+                context.getSystemService(NotificationManager::class.java).cancel(scene.id.hashCode())
                 val pending = goAsync()
                 scope.launch {
                     try {
@@ -109,7 +119,7 @@ class SceneReminderReceiver : BroadcastReceiver() {
                                 scene.otherVolumes.isEmpty() -> "Applied."
                                 else -> "Applied; $others of ${scene.otherVolumes.size} other speakers' volumes set."
                             }
-                        } ?: "Timed out. Open Tugma and apply it from Scenes."
+                        } ?: "This took too long. Some rooms may already have changed; open Tugma to check."
                         SceneReminders.notify(context, scene, text, offerApply = false)
                     } finally {
                         pending.finish()

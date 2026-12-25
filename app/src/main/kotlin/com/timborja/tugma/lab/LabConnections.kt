@@ -9,7 +9,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
-import android.bluetooth.BluetoothSocket
+import android.bluetooth.BluetoothStatusCodes
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -22,7 +22,10 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.timborja.tugma.bt.BtAddress
 import com.timborja.tugma.bt.lab.Hex
+import com.timborja.tugma.data.RfcommTransport
+import com.timborja.tugma.data.openRfcomm
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +37,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.UUID
 
 /** One line of lab traffic. */
@@ -58,7 +62,7 @@ class LabLog(private val capacity: Int = 2000) {
 /** Raw RFCOMM socket to a paired device's service UUID. */
 @SuppressLint("MissingPermission") // the lab screen asks for BLUETOOTH_CONNECT first
 class RfcommLab(private val context: Context, private val log: LabLog) {
-    private var socket: BluetoothSocket? = null
+    private var transport: RfcommTransport? = null
     private var reader: Job? = null
     val connected = MutableStateFlow(false)
 
@@ -75,42 +79,38 @@ class RfcommLab(private val context: Context, private val log: LabLog) {
         return uuids(address)
     }
 
+    /** Call from the main thread, like [disconnect]; [scope] must run there too. */
     suspend fun connect(scope: CoroutineScope, address: String, uuid: UUID, insecure: Boolean) {
         disconnect()
-        val device = adapter?.getRemoteDevice(address) ?: error("Bluetooth is unavailable")
-        val s = withContext(Dispatchers.IO) {
-            (if (insecure) device.createInsecureRfcommSocketToServiceRecord(uuid) else device.createRfcommSocketToServiceRecord(uuid)).also { it.connect() }
-        }
-        socket = s
+        val t = openRfcomm(context, address, uuid, secure = !insecure)
+        transport = t
         connected.value = true
-        log.add("•", "rfcomm", note = "connected to $address on $uuid")
-        reader = scope.launch(Dispatchers.IO) {
-            val buf = ByteArray(2048)
+        log.add("•", "rfcomm", note = "connected to ${BtAddress.masked(address)} on $uuid")
+        reader = scope.launch {
             try {
-                while (isActive) {
-                    val n = s.inputStream.read(buf)
-                    if (n < 0) break
-                    log.add("←", "rfcomm", buf.copyOf(n))
-                }
-            } catch (e: Exception) {
+                while (true) log.add("←", "rfcomm", t.read())
+            } catch (e: IOException) {
                 log.add("•", "rfcomm", note = "read ended: ${e.message}")
             }
-            connected.value = false
+            // A newer connection may have replaced this one while it was closing.
+            if (transport === t) disconnect()
         }
     }
 
-    suspend fun send(bytes: ByteArray) = withContext(Dispatchers.IO) {
-        val s = socket ?: error("Not connected")
-        s.outputStream.write(bytes)
-        s.outputStream.flush()
+    suspend fun send(bytes: ByteArray) {
+        val t = transport ?: error("Not connected")
+        t.write(bytes)
         log.add("→", "rfcomm", bytes)
     }
 
     fun disconnect() {
         reader?.cancel()
-        runCatching { socket?.close() }
-        if (socket != null) log.add("•", "rfcomm", note = "disconnected")
-        socket = null
+        reader = null
+        transport?.let {
+            it.close()
+            log.add("•", "rfcomm", note = "disconnected")
+        }
+        transport = null
         connected.value = false
     }
 }
@@ -128,7 +128,7 @@ data class GattChar(val service: UUID, val uuid: UUID, val properties: Int) {
 /** BLE GATT explorer: connect, list characteristics, read, write, subscribe. One operation at a time. */
 @SuppressLint("MissingPermission")
 class GattLab(private val context: Context, private val log: LabLog) {
-    private var gatt: BluetoothGatt? = null
+    @Volatile private var gatt: BluetoothGatt? = null // callbacks arrive on a Bluetooth thread
     val state = MutableStateFlow("disconnected")
     val characteristics = MutableStateFlow<List<GattChar>>(emptyList())
 
@@ -138,11 +138,17 @@ class GattLab(private val context: Context, private val log: LabLog) {
                 state.value = "connected, discovering…"
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                // An unclosed connection keeps one of Android's few GATT slots.
+                g.close()
+                if (g !== gatt) return
+                gatt = null
+                characteristics.value = emptyList()
                 state.value = "disconnected (status $status)"
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (g !== gatt) return
             characteristics.value = g.services.flatMap { s -> s.characteristics.map { GattChar(s.uuid, it.uuid, it.properties) } }
             state.value = "connected · ${characteristics.value.size} characteristics"
             log.add("•", "gatt", note = "services discovered (status $status)")
@@ -181,7 +187,7 @@ class GattLab(private val context: Context, private val log: LabLog) {
     private fun find(c: GattChar) = gatt?.getService(c.service)?.getCharacteristic(c.uuid) ?: error("Characteristic not found")
 
     fun read(c: GattChar) {
-        gatt?.readCharacteristic(find(c))
+        if (gatt?.readCharacteristic(find(c)) != true) refused("read ${c.uuid}")
     }
 
     @Suppress("DEPRECATION")
@@ -192,15 +198,18 @@ class GattLab(private val context: Context, private val log: LabLog) {
         } else {
             BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         }
-        if (Build.VERSION.SDK_INT >= 33) {
-            gatt?.writeCharacteristic(ch, bytes, type)
+        val sent = if (Build.VERSION.SDK_INT >= 33) {
+            gatt?.writeCharacteristic(ch, bytes, type) == BluetoothStatusCodes.SUCCESS
         } else {
             ch.writeType = type
             ch.value = bytes
-            gatt?.writeCharacteristic(ch)
+            gatt?.writeCharacteristic(ch) == true
         }
-        log.add("→", "write ${c.uuid}", bytes)
+        if (sent) log.add("→", "write ${c.uuid}", bytes) else refused("write ${c.uuid}")
     }
+
+    /** Android allows one GATT operation at a time and drops the rest. */
+    private fun refused(what: String) = log.add("•", what, note = "not sent: another operation is still running")
 
     @Suppress("DEPRECATION")
     fun subscribe(c: GattChar) {
@@ -213,7 +222,13 @@ class GattLab(private val context: Context, private val log: LabLog) {
         } else {
             BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         }
-        if (Build.VERSION.SDK_INT >= 33) g.writeDescriptor(cccd, value) else { cccd.value = value; g.writeDescriptor(cccd) }
+        val sent = if (Build.VERSION.SDK_INT >= 33) {
+            g.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
+        } else {
+            cccd.value = value
+            g.writeDescriptor(cccd)
+        }
+        if (!sent) return refused("subscribe ${c.uuid}")
         log.add("•", "gatt", note = "subscribed to ${c.uuid}")
     }
 
@@ -242,6 +257,7 @@ class UsbLab(private val context: Context, private val log: LabLog) {
     private var epIn: UsbEndpoint? = null
     private var epOut: UsbEndpoint? = null
     private var reader: Job? = null
+    private var permissionReceiver: BroadcastReceiver? = null
     val opened = MutableStateFlow<String?>(null)
 
     fun devices(): List<UsbInfo> = usb.deviceList.values.map { d ->
@@ -264,18 +280,28 @@ class UsbLab(private val context: Context, private val log: LabLog) {
     /** Asks for permission (system dialog), then opens and claims the first HID or vendor interface. */
     fun open(name: String, onResult: (String) -> Unit) {
         val device = usb.deviceList[name] ?: return onResult("Device unplugged")
-        if (usb.hasPermission(device)) return onResult(claim(device))
+        forgetPermissionRequest()
+        if (usb.hasPermission(device)) return onResult(tryClaim(device))
         val action = "${context.packageName}.USB_PERMISSION"
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
-                runCatching { context.unregisterReceiver(this) }
-                onResult(if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) claim(device) else "Permission denied")
+                forgetPermissionRequest()
+                onResult(if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) tryClaim(device) else "Permission denied")
             }
         }
+        permissionReceiver = receiver
         ContextCompat.registerReceiver(context, receiver, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED)
         val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         usb.requestPermission(device, PendingIntent.getBroadcast(context, 0, Intent(action).setPackage(context.packageName), flags))
     }
+
+    private fun forgetPermissionRequest() {
+        permissionReceiver?.let { runCatching { context.unregisterReceiver(it) } }
+        permissionReceiver = null
+    }
+
+    /** Opening throws when the device was unplugged while the permission dialog was up. */
+    private fun tryClaim(device: UsbDevice): String = runCatching { claim(device) }.getOrElse { "Couldn't open the device: ${it.message}" }
 
     private fun claim(device: UsbDevice): String {
         close()
@@ -303,14 +329,19 @@ class UsbLab(private val context: Context, private val log: LabLog) {
         reader?.cancel()
         reader = scope.launch(Dispatchers.IO) {
             val buf = ByteArray(ep.maxPacketSize.coerceAtLeast(64))
-            while (isActive) {
-                val n = conn.bulkTransfer(ep, buf, buf.size, 250)
+            var instantFailures = 0
+            while (isActive && instantFailures < 20) {
+                val start = System.nanoTime()
+                val n = runCatching { conn.bulkTransfer(ep, buf, buf.size, 250) }.getOrDefault(-1)
                 if (n > 0) log.add("←", "usb in", buf.copyOf(n))
+                // Nothing to read takes the full 250 ms; failing at once, over and over, means the device is gone.
+                instantFailures = if (n < 0 && System.nanoTime() - start < 50_000_000) instantFailures + 1 else 0
             }
+            if (isActive) log.add("•", "usb", note = "stopped reading; was the device unplugged?")
         }
     }
 
-    fun sendOut(bytes: ByteArray) {
+    suspend fun sendOut(bytes: ByteArray) = withContext(Dispatchers.IO) {
         val conn = connection ?: error("Not open")
         val ep = epOut ?: error("No OUT endpoint; try SET_REPORT")
         val n = conn.bulkTransfer(ep, bytes, bytes.size, 1_000)
@@ -318,7 +349,7 @@ class UsbLab(private val context: Context, private val log: LabLog) {
     }
 
     /** HID class request SET_REPORT (output report). The first byte is the report id when [reportId] > 0. */
-    fun setReport(bytes: ByteArray, reportId: Int) {
+    suspend fun setReport(bytes: ByteArray, reportId: Int) = withContext(Dispatchers.IO) {
         val conn = connection ?: error("Not open")
         val i = iface ?: error("Not open")
         val n = conn.controlTransfer(0x21, 0x09, (0x02 shl 8) or reportId, i.id, bytes, bytes.size, 1_000)
@@ -326,7 +357,7 @@ class UsbLab(private val context: Context, private val log: LabLog) {
     }
 
     /** HID GET_REPORT (input report). */
-    fun getReport(reportId: Int, length: Int) {
+    suspend fun getReport(reportId: Int, length: Int) = withContext(Dispatchers.IO) {
         val conn = connection ?: error("Not open")
         val i = iface ?: error("Not open")
         val buf = ByteArray(length)
@@ -335,6 +366,7 @@ class UsbLab(private val context: Context, private val log: LabLog) {
     }
 
     fun close() {
+        forgetPermissionRequest()
         reader?.cancel()
         iface?.let { connection?.releaseInterface(it) }
         connection?.close()

@@ -67,6 +67,14 @@ class GenaTest {
                 s.getInputStream().bufferedReader().readLine()
             }
             assertTrue(send("GET / HTTP/1.1\r\nHost: x\r\n\r\n").contains("400"))
+            // More headers than any speaker sends: the server hangs up without reading on.
+            Socket(InetAddress.getLoopbackAddress(), server.localPort).use { s ->
+                s.soTimeout = 3_000
+                val flood = "NOTIFY /notify HTTP/1.1\r\n" + (0..GenaServer.MAX_HEADERS).joinToString("") { "X-$it: 1\r\n" }
+                s.getOutputStream().write(flood.toByteArray())
+                val end = runCatching { s.getInputStream().read() }.getOrElse { if (it is java.net.SocketTimeoutException) throw it else -1 }
+                assertEquals(-1, end)
+            }
             val bytes = body.toByteArray()
             val status = send("NOTIFY /notify HTTP/1.1\r\nHOST: x\r\nCONTENT-TYPE: text/xml\r\nNT: upnp:event\r\nNTS: upnp:propchange\r\nSID: uuid:sub-1\r\nSEQ: 4\r\nCONTENT-LENGTH: ${bytes.size}\r\n\r\n$body")
             assertTrue(status.contains("200"))

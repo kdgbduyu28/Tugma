@@ -121,11 +121,11 @@ fun SonosAlarmsScreen(onBack: () -> Unit) {
                                 val sound = if (a.isChime) "Chime" else vm.favorites.firstOrNull { it.uri == a.programUri }?.title ?: "Music"
                                 Text("${Recurrence.label(a.recurrence)} · $room · $sound · vol ${a.volume}", style = MaterialTheme.typography.bodySmall)
                                 Row {
-                                    TextButton(onClick = { vm.editing = a }) { Text("Edit") }
-                                    TextButton(onClick = { vm.deleting = a }) { Text("Delete") }
+                                    TextButton(onClick = { vm.editing = a }, modifier = Modifier.described("Edit the ${a.shortTime} alarm")) { Text("Edit") }
+                                    TextButton(onClick = { vm.deleting = a }, modifier = Modifier.described("Delete the ${a.shortTime} alarm")) { Text("Delete") }
                                 }
                             }
-                            Switch(checked = a.enabled, onCheckedChange = { vm.toggle(a, it) })
+                            Switch(checked = a.enabled, onCheckedChange = { vm.toggle(a, it) }, modifier = Modifier.described("${a.shortTime} alarm"))
                         }
                     }
                 }

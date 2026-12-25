@@ -1,6 +1,6 @@
 package com.timborja.tugma.upnp
 
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 /**
@@ -61,7 +61,8 @@ class StreamLinkResolver(
     private suspend fun resolve(url: String, depth: Int): String {
         val format = StreamLinks.playlistFormat(url) ?: return url
         if (depth == 0) throw IOException("Playlist nests too deeply: $url")
-        val response = withTimeout(timeoutMillis) { transport.execute(HttpRequest("GET", url, mapOf("Accept" to "*/*"))) }
+        val response = withTimeoutOrNull(timeoutMillis) { transport.execute(HttpRequest("GET", url, mapOf("Accept" to "*/*"))) }
+            ?: throw IOException("The playlist took too long to load")
         if (response.status !in 200..299) throw IOException("Couldn't read the playlist (HTTP ${response.status})")
         val first = StreamLinks.entries(response.body.take(MAX_CHARS), format, base = url).firstOrNull()
             ?: throw IOException("The playlist has no http(s) stream in it")

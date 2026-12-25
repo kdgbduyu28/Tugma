@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -15,7 +15,6 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -179,7 +178,7 @@ fun SonosGroupsScreen(onBack: () -> Unit) {
                                 enabled = v != null,
                                 modifier = Modifier.weight(1f).semantics { contentDescription = "${g.name} group volume" },
                             )
-                            Text(v?.toInt()?.toString() ?: "–", style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(40.dp).padding(start = 8.dp))
+                            Text(v?.toInt()?.toString() ?: "–", style = MaterialTheme.typography.labelLarge, modifier = Modifier.widthIn(min = 40.dp).padding(start = 8.dp))
                         }
                         g.all.forEach { s ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -187,7 +186,7 @@ fun SonosGroupsScreen(onBack: () -> Unit) {
                                     Text(s.roomName + if (s.uuid == coord) " (leads)" else "", style = MaterialTheme.typography.bodyLarge)
                                     Text(s.modelName ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                TextButton(onClick = { vm.planLeave(s) }, enabled = !vm.busy) { Text("Remove") }
+                                TextButton(onClick = { vm.planLeave(s) }, enabled = !vm.busy, modifier = Modifier.described("Remove ${s.roomName}")) { Text("Remove") }
                             }
                         }
                         OutlinedButton(onClick = { vm.planUngroup(g) }, enabled = !vm.busy) { Text("Ungroup all") }
@@ -199,8 +198,7 @@ fun SonosGroupsScreen(onBack: () -> Unit) {
             val rooms = groups.flatMap { it.all }.sortedBy { it.roomName.lowercase() }
             SpeakerPicker("Play along with", vm.coordinator, rooms, onSelect = { vm.coordinator = it; it?.let { c -> vm.selected.remove(c.uuid) } })
             rooms.filter { it.uuid != vm.coordinator?.uuid }.forEach { s ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = s.uuid in vm.selected, onCheckedChange = { on -> if (on) vm.selected.add(s.uuid) else vm.selected.remove(s.uuid) })
+                CheckRow(s.uuid in vm.selected, { on -> if (on) vm.selected.add(s.uuid) else vm.selected.remove(s.uuid) }) {
                     val inGroup = h.coordinatorOf(s.uuid)?.uuid
                     Text(
                         s.roomName + (inGroup?.takeIf { it != s.uuid }?.let { " · with ${h.nameOf(it)}" } ?: ""),

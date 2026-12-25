@@ -18,9 +18,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -116,23 +113,23 @@ data class MediaStatus(
 /** Parses the JSON replies from the receiver and media namespaces. */
 object CastJson {
     fun receiverStatus(json: JsonObject): ReceiverStatus {
-        val status = json["status"]?.jsonObject ?: JsonObject(emptyMap())
-        val volume = status["volume"]?.jsonObject
-        val apps = (status["applications"] as? JsonArray).orEmpty().map { a ->
-            val o = a.jsonObject
+        val status = json["status"] as? JsonObject ?: JsonObject(emptyMap())
+        val volume = status["volume"] as? JsonObject
+        val apps = (status["applications"] as? JsonArray).orEmpty().mapNotNull { a ->
+            val o = a as? JsonObject ?: return@mapNotNull null
             CastApp(
                 appId = o.string("appId").orEmpty(),
                 displayName = o.string("displayName"),
                 statusText = o.string("statusText"),
                 transportId = o.string("transportId"),
-                namespaces = (o["namespaces"] as? JsonArray).orEmpty().mapNotNull { it.jsonObject.string("name") },
-                isIdleScreen = o["isIdleScreen"]?.jsonPrimitive?.booleanOrNull ?: false,
+                namespaces = (o["namespaces"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.string("name") },
+                isIdleScreen = o.primitive("isIdleScreen")?.booleanOrNull ?: false,
                 sessionId = o.string("sessionId"),
             )
         }
         return ReceiverStatus(
-            volumeLevel = volume?.get("level")?.jsonPrimitive?.doubleOrNull,
-            muted = volume?.get("muted")?.jsonPrimitive?.booleanOrNull,
+            volumeLevel = volume?.primitive("level")?.doubleOrNull?.takeIf { it.isFinite() },
+            muted = volume?.primitive("muted")?.booleanOrNull,
             fixedVolume = volume?.string("controlType") == "fixed",
             apps = apps,
         )
@@ -140,16 +137,18 @@ object CastJson {
 
     /** First media session in a MEDIA_STATUS reply, or null if nothing is loaded. */
     fun mediaStatus(json: JsonObject): MediaStatus? {
-        val s = (json["status"] as? JsonArray)?.firstOrNull()?.jsonObject ?: return null
-        val metadata = s["media"]?.jsonObject?.get("metadata")?.jsonObject
+        val s = (json["status"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
+        // Some apps send "media": null or "metadata": null while they load.
+        val media = s["media"] as? JsonObject
+        val metadata = media?.get("metadata") as? JsonObject
         return MediaStatus(
-            mediaSessionId = s["mediaSessionId"]?.jsonPrimitive?.intOrNull,
+            mediaSessionId = s.primitive("mediaSessionId")?.intOrNull,
             playerState = s.string("playerState"),
             title = metadata?.string("title"),
             artist = metadata?.string("artist") ?: metadata?.string("albumArtist") ?: metadata?.string("subtitle"),
             idleReason = s.string("idleReason"),
-            currentTimeSeconds = s["currentTime"]?.jsonPrimitive?.doubleOrNull,
-            durationSeconds = s["media"]?.jsonObject?.get("duration")?.jsonPrimitive?.doubleOrNull,
+            currentTimeSeconds = s.primitive("currentTime")?.doubleOrNull,
+            durationSeconds = media?.primitive("duration")?.doubleOrNull,
         )
     }
 
@@ -161,7 +160,8 @@ object CastJson {
         else -> TransportState.UNKNOWN
     }
 
-    private fun JsonObject.string(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
+    private fun JsonObject.primitive(key: String): JsonPrimitive? = this[key] as? JsonPrimitive
+    private fun JsonObject.string(key: String): String? = primitive(key)?.contentOrNull
 }
 
 /**

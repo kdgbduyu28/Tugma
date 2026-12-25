@@ -45,12 +45,12 @@ class SpeakerWidget : AppWidgetProvider() {
         scope.launch {
             try {
                 withTimeoutOrNull(9_000) {
-                    val control = control(context, target) ?: run { save(context, "Can't find ${target.name}", null); return@withTimeoutOrNull }
+                    val control = control(context, target) ?: run { save(context, target, "Can't find ${target.name}", false); return@withTimeoutOrNull }
                     val before = runCatching { control.status() }.getOrNull()
                     ACTIONS[action]?.let { a -> runCatching { Shortcuts.perform(control, a, before) } }
                     val after = runCatching { control.status() }.getOrNull()
-                    save(context, Shortcuts.summary(after, target.name), after?.transport == TransportState.PLAYING)
-                }
+                    save(context, target, Shortcuts.summary(after, target.name), after?.transport == TransportState.PLAYING)
+                } ?: save(context, target, "No answer from ${target.name}", false)
             } finally {
                 updateAll(context)
                 SpeakerTileService.refresh(context)
@@ -112,8 +112,10 @@ class SpeakerWidget : AppWidgetProvider() {
         /** Last line and play state, as shown on the widget; the tile shows the same. */
         fun lastShown(context: Context): Pair<String, Boolean> = prefs(context).let { it.getString("subtitle", "").orEmpty() to it.getBoolean("playing", false) }
 
-        internal fun save(context: Context, subtitle: String, playing: Boolean?) {
-            prefs(context).edit { putString("subtitle", subtitle); if (playing != null) putBoolean("playing", playing) }
+        /** Keeps what [from] reported, unless another speaker was picked while it was answering. */
+        internal fun save(context: Context, from: Target, subtitle: String, playing: Boolean) {
+            if (target(context) != from) return
+            prefs(context).edit { putString("subtitle", subtitle); putBoolean("playing", playing) }
         }
 
         private fun ids(context: Context): IntArray =

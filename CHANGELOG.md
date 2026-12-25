@@ -2,6 +2,16 @@
 
 Everything since the last pushed commit (`f3a3436`, phase 8). None of it has run on real hardware yet. It has been tested against the built-in demo household and the JVM test suite (168 tests). Phases 49–57 add more tests, which haven't been compiled or run yet.
 
+## Fixes and accessibility
+
+Written by reading the code; not compiled or run yet.
+
+- Headphone settings screens survive a dropped connection, Bluetooth being turned off and a device that never answers, and clear old battery and settings afterwards.
+- Speaker lists no longer load forever when a speaker drops off mid-answer. Linkplay commands the speaker refuses are reported.
+- The speaker remote doesn't carry the last speaker's volume over to the next one. Sleep timers survive a restart, and scene reminders follow time zone changes.
+- Restored backups and imported EQ files are checked before use. Requests to speakers can't be redirected off the local network.
+- TalkBack: switches and checkboxes read with their labels, sliders read their values, section titles are headings, and repeated buttons say what they act on. Layouts leave room for large text.
+
 ## Headphones and Bluetooth
 
 - **Redmi Buds (experimental, phase 9).** Ported from Gadgetbridge (AGPL-3.0 files):

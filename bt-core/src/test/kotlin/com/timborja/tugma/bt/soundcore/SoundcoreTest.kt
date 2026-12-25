@@ -1,6 +1,11 @@
 package com.timborja.tugma.bt.soundcore
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import java.util.UUID
@@ -216,5 +221,46 @@ class SoundcoreDeviceTest {
         val e = runCatching { device.setSoundModes(SoundModes()) }.exceptionOrNull()
         assertNotNull(e)
         assertTrue("ported" in e.message!!)
+    }
+
+    @Test
+    fun `a device dropping right after connecting ends the session instead of crashing`() = runTest {
+        val device = SoundcoreDevice(SoundcoreModels.byId("A3028")!!, FakeSoundcoreQ30().apply { close() })
+        val session = CoroutineScope(Job() + StandardTestDispatcher(testScheduler))
+        device.start(session)
+        assertNotNull(device.state.first { !it.connected }.error)
+        testScheduler.advanceUntilIdle()
+        assertTrue(session.isActive, "the failure must not cancel the scope that owns the session")
+    }
+
+    @Test
+    fun `a lost connection clears battery and settings`() = runTest {
+        val fake = FakeSoundcoreQ30()
+        val device = SoundcoreDevice(SoundcoreModels.byId("A3028")!!, fake)
+        device.start(backgroundScope)
+        device.state.first { it.left != null && it.soundModes != null }
+        fake.close()
+        val s = device.state.first { !it.connected }
+        assertNotNull(s.error)
+        assertEquals(SoundcoreState(error = s.error), s)
+    }
+
+    @Test
+    fun `a charging flag before any level doesn't show as an empty battery`() = runTest {
+        val silent = object : BtTransport {
+            val toPhone = Channel<ByteArray>(Channel.UNLIMITED)
+            override suspend fun write(bytes: ByteArray) = Unit
+            override suspend fun read(): ByteArray = toPhone.receive()
+            override fun close() { toPhone.close() }
+        }
+        fun push(command: Command, vararg body: Int) = silent.toPhone.trySend(SoundcoreFrames.encode(SoundcorePacket(Direction.INBOUND, command, bytes(*body))))
+        val device = SoundcoreDevice(SoundcoreModels.byId("A3028")!!, silent)
+        device.start(backgroundScope)
+        push(Commands.BATTERY_CHARGING, 1)
+        testScheduler.runCurrent()
+        assertNull(device.state.value.left)
+        push(Commands.BATTERY_LEVEL, 3)
+        assertEquals(Battery(3, charging = true), device.state.first { it.left != null }.left)
+        device.close()
     }
 }

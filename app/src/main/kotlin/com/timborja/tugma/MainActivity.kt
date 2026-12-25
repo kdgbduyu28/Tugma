@@ -96,7 +96,8 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         // The EQ was on when the app last ran (e.g. before a reboot); start it again while we're in the foreground.
         val eq = (application as TugmaApp).container.eq
-        if (eq.enabled.value && !eq.status.value.running) eq.setEnabled(true)
+        // Android can still count the app as in the background here (e.g. behind the lock screen); the next start tries again.
+        if (eq.enabled.value && !eq.status.value.running) try { eq.setEnabled(true) } catch (_: IllegalStateException) { }
     }
 }
 

@@ -3,11 +3,10 @@ package com.timborja.tugma.ui
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -80,9 +80,8 @@ fun SonosSoundSection(id: String, homeTheater: Boolean) {
     Column {
         state.supported.forEach { s ->
             if (s.isSwitch) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                SwitchRow(state.on(s) == true, { vm.set(s, if (it) 1 else 0) }) {
                     Text(s.label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    Switch(checked = state.on(s) == true, onCheckedChange = { vm.set(s, if (it) 1 else 0) })
                 }
             } else {
                 val range = s.range!!
@@ -95,10 +94,13 @@ fun SonosSoundSection(id: String, homeTheater: Boolean) {
                         onValueChangeFinished = { vm.commit(s) },
                         valueRange = range.first.toFloat()..range.last.toFloat(),
                         steps = range.last - range.first - 1,
-                        modifier = Modifier.weight(1f).semantics { contentDescription = s.label },
+                        modifier = Modifier.weight(1f).semantics {
+                            contentDescription = s.label
+                            stateDescription = "${v.roundToInt()}"
+                        },
                     )
                     val n = v.roundToInt()
-                    Text(if (n > 0) "+$n" else "$n", style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(40.dp).padding(start = 8.dp))
+                    Text(if (n > 0) "+$n" else "$n", style = MaterialTheme.typography.labelLarge, modifier = Modifier.widthIn(min = 40.dp).padding(start = 8.dp))
                 }
             }
         }

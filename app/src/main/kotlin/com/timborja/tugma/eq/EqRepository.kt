@@ -12,10 +12,14 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import com.timborja.tugma.core.readAtMost
+import com.timborja.tugma.data.writeTextAtomically
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
@@ -78,43 +82,32 @@ class EqRepository(private val context: Context) {
     fun newId(): String = "user:" + UUID.randomUUID().toString().take(8)
 
     /** Reads an AutoEQ ParametricEQ.txt / GraphicEQ.txt the user picked and saves it as a profile. */
-    fun import(uri: Uri): ImportResult {
+    suspend fun import(uri: Uri): ImportResult {
+        val result = withContext(Dispatchers.IO) { read(uri) }
+        save(result.profile)
+        return result
+    }
+
+    private fun read(uri: Uri): ImportResult {
         val resolver = context.contentResolver
         val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
-        val text = resolver.openInputStream(uri)?.use { input ->
-            val bytes = input.readNBytesCompat(MAX_IMPORT_BYTES + 1)
-            require(bytes.size <= MAX_IMPORT_BYTES) { "That file is too big to be an EQ profile" }
-            bytes.toString(Charsets.UTF_8)
-        } ?: error("Couldn't open the file")
+        val text = resolver.openInputStream(uri)?.use { it.readAtMost(MAX_IMPORT_BYTES).toString(Charsets.UTF_8) } ?: error("Couldn't open the file")
         val name = displayName.orEmpty()
             .removeSuffix(".txt").removeSuffix(" ParametricEQ").removeSuffix(" GraphicEQ").removeSuffix(" FixedBandEQ")
             .ifBlank { "Imported EQ" }
-        val result = AutoEqImport.parse(text, "autoeq:" + UUID.randomUUID().toString().take(8), name)
-        save(result.profile)
-        return result
+        return AutoEqImport.parse(text, "autoeq:" + UUID.randomUUID().toString().take(8), name)
     }
 
     private fun edit(change: (EqLibrary) -> EqLibrary) {
         val next = change(_library.value)
         _library.value = next
-        file.writeText(json.encodeToString(EqLibrary.serializer(), next))
+        file.writeTextAtomically(json.encodeToString(EqLibrary.serializer(), next))
     }
 
     private fun load(): EqLibrary =
-        runCatching { json.decodeFromString(EqLibrary.serializer(), file.readText()) }.getOrDefault(EqLibrary())
-
-    private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        while (out.size() < limit) {
-            val n = read(buf, 0, minOf(buf.size, limit - out.size()))
-            if (n < 0) break
-            out.write(buf, 0, n)
-        }
-        return out.toByteArray()
-    }
+        runCatching { json.decodeFromString(EqLibrary.serializer(), file.readText()).sanitized() }.getOrDefault(EqLibrary())
 
     private companion object {
         const val MAX_IMPORT_BYTES = 256 * 1024

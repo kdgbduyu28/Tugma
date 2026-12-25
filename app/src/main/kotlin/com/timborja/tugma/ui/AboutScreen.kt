@@ -2,6 +2,8 @@ package com.timborja.tugma.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -10,7 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -23,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import com.timborja.tugma.AppContainer
 import com.timborja.tugma.BuildConfig
+import com.timborja.tugma.core.readAtMost
 import com.timborja.tugma.data.Backup
 import com.timborja.tugma.data.BackupCodec
 import kotlinx.coroutines.launch
@@ -66,6 +68,7 @@ class AboutViewModel(private val c: AppContainer) : ViewModel() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AboutScreen(onDiagnostics: () -> Unit) {
     val vm = containerViewModel { AboutViewModel(it) }
@@ -85,10 +88,7 @@ fun AboutScreen(onDiagnostics: () -> Unit) {
         if (uri != null) scope.launch {
             runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        val bytes = input.readNBytesCompat(BackupCodec.MAX_BYTES + 1)
-                        String(bytes, Charsets.UTF_8)
-                    } ?: error("Couldn't open the file")
+                    context.contentResolver.openInputStream(uri)?.use { it.readAtMost(BackupCodec.MAX_BYTES).toString(Charsets.UTF_8) } ?: error("Couldn't open the file")
                 }
             }.onSuccess(vm::read).onFailure { vm.message = it.message ?: "Couldn't read" }
         }
@@ -122,7 +122,7 @@ fun AboutScreen(onDiagnostics: () -> Unit) {
             val theme by vm.theme.collectAsState()
             val wallpaper by vm.wallpaperColors.collectAsState()
             Text("Appearance", style = MaterialTheme.typography.bodyLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThemeMode.entries.forEach { m ->
                     androidx.compose.material3.FilterChip(selected = theme == m, onClick = { vm.setTheme(m) }, label = { Text(m.label) })
                 }
@@ -143,7 +143,7 @@ fun AboutScreen(onDiagnostics: () -> Unit) {
                 hosts.sorted().forEach { h ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(h, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = { vm.removeHost(h) }) { Text("Forget") }
+                        OutlinedButton(onClick = { vm.removeHost(h) }, modifier = Modifier.described("Forget $h")) { Text("Forget") }
                     }
                 }
             }
@@ -154,7 +154,7 @@ fun AboutScreen(onDiagnostics: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { exporter.launch("tugma-backup.json") }) { Text("Save backup…") }
                 OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text("Restore…") }
             }
@@ -181,24 +181,12 @@ fun AboutScreen(onDiagnostics: () -> Unit) {
 
 @Composable
 private fun SettingRow(title: String, body: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    SwitchRow(checked, onChange) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
     }
-}
-
-private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
-    val out = java.io.ByteArrayOutputStream()
-    val buf = ByteArray(8192)
-    while (out.size() < limit) {
-        val n = read(buf, 0, minOf(buf.size, limit - out.size()))
-        if (n < 0) break
-        out.write(buf, 0, n)
-    }
-    return out.toByteArray()
 }
 
 @Composable

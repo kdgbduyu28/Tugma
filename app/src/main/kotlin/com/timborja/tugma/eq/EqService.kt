@@ -40,8 +40,8 @@ class EqService : Service() {
             if (session <= 0) return
             when (intent.action) {
                 EffectSessions.OPEN -> {
-                    packages[session] = intent.getStringExtra(EffectSessions.EXTRA_PACKAGE).orEmpty()
                     attach(session)
+                    if (session in chains) packages[session] = intent.getStringExtra(EffectSessions.EXTRA_PACKAGE).orEmpty()
                 }
                 EffectSessions.CLOSE -> {
                     chains.remove(session)?.release()
@@ -58,7 +58,14 @@ class EqService : Service() {
         super.onCreate()
         val container = (application as TugmaApp).container
         repo = container.eq
-        startInForeground()
+        try {
+            startInForeground()
+        } catch (e: IllegalStateException) {
+            // Android 12+ can refuse this when the system restarts the service in the background.
+            // MainActivity starts it again the next time Tugma is opened.
+            stopSelf()
+            return
+        }
         ContextCompat.registerReceiver(
             this, sessionReceiver,
             IntentFilter().apply { addAction(EffectSessions.OPEN); addAction(EffectSessions.CLOSE) },
@@ -91,7 +98,7 @@ class EqService : Service() {
 
     private fun attachGlobal() {
         try {
-            chains[GLOBAL] = EffectChain.create(GLOBAL, profile).also { it.apply(profile) }
+            chains[GLOBAL] = start(GLOBAL)
             repo.updateStatus { it.copy(globalAttached = true, globalError = null) }
         } catch (e: Exception) {
             // Some phones refuse effects on the output mix; per-app sessions still work.
@@ -100,8 +107,14 @@ class EqService : Service() {
     }
 
     private fun attach(session: Int) {
-        if (session in chains) return
-        runCatching { chains[session] = EffectChain.create(session, profile).also { it.apply(profile) } }
+        // Any app can announce sessions, and effects are a scarce system resource.
+        if (session in chains || chains.size >= MAX_CHAINS) return
+        runCatching { chains[session] = start(session) }
+    }
+
+    private fun start(session: Int): EffectChain {
+        val chain = EffectChain.create(session, profile)
+        return runCatching { chain.apply(profile); chain }.getOrElse { e -> runCatching { chain.release() }; throw e }
     }
 
     private fun publish() {
@@ -142,6 +155,7 @@ class EqService : Service() {
 
     private companion object {
         const val GLOBAL = 0
+        const val MAX_CHAINS = 32
         const val CHANNEL = "eq"
         const val NOTIFICATION_ID = 7
     }

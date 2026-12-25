@@ -14,12 +14,15 @@ import com.timborja.tugma.linkplay.demo.FakeLinkplayHousehold
 import com.timborja.tugma.upnp.Discoverer
 import com.timborja.tugma.upnp.HttpTransport
 import com.timborja.tugma.upnp.LoggingTransport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Linkplay-platform speakers (Arylic, WiiM, Audio Pro…): playback, multiroom groups and channels. */
 class LinkplayRepository(
@@ -42,6 +45,7 @@ class LinkplayRepository(
     private fun client() = LinkplayClient(if (demo) LoggingTransport(fake, log) else realTransport)
 
     override suspend fun refresh() = mutex.withLock {
+        val forDemo = demo
         _summaries.update { it.copy(loading = true, error = null) }
         try {
             // Linkplay speakers are DLNA renderers too, so the SSDP renderer search finds their hosts.
@@ -50,9 +54,14 @@ class LinkplayRepository(
             val manual = if (demo) emptyList() else settings.manualHosts.value.map { it.substringBefore(':') }
             val hosts = (discovered + manual).distinct()
             val found = LinkplayHousehold(client()).load(hosts)
+            if (demo != forDemo) return@withLock // demo mode was switched meanwhile; these belong to the other list
             _devices.value = found
             _summaries.value = SourceState(speakers = found.map { it.toSummary() }, loadedOnce = true)
+        } catch (e: CancellationException) {
+            _summaries.update { it.copy(loading = false) }
+            throw e
         } catch (e: Exception) {
+            if (demo != forDemo) return@withLock
             _summaries.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName, loadedOnce = true) }
         }
     }
@@ -66,7 +75,8 @@ class LinkplayRepository(
 
     /** Sends a confirmed grouping/channel plan, then rescans. */
     suspend fun execute(confirmed: ConfirmedPlan): Result<Unit> {
-        val result = runCatching { client().execute(confirmed) }
+        // Leaving the screen mustn't stop a plan halfway, with only some speakers changed.
+        val result = withContext(NonCancellable) { runCatching { client().execute(confirmed) } }
         refresh()
         return result
     }

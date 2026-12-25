@@ -89,7 +89,7 @@ fun SnapshotsScreen(onOpen: (String) -> Unit) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        IconButton(onClick = { vm.delete(s.id) }) { Icon(Icons.Outlined.Delete, contentDescription = "Delete snapshot") }
+                        IconButton(onClick = { vm.delete(s.id) }) { Icon(Icons.Outlined.Delete, contentDescription = "Delete snapshot from ${formatTime(s.createdAtMillis)}") }
                     }
                 }
             }

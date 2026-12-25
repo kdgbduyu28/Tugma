@@ -110,6 +110,9 @@ class LinkplayTest {
         val unknown = LinkplayClient(HttpTransport { HttpResponse(200, "unknown command") })
         val d = LinkplayDevice("u", "X", "10.0.0.9", false, null, null, false, null)
         assertFailsWith<IOException> { unknown.execute(LinkplayPlanner.ungroup(d).confirm()) }
+        assertFailsWith<IOException> { unknown.playback(d).pause() }
+        val failing = LinkplayClient(HttpTransport { HttpResponse(200, "Failed\n") })
+        assertTrue("Failed" in assertFailsWith<IOException> { failing.playback(d).setVolume(20) }.message!!)
     }
 }
 

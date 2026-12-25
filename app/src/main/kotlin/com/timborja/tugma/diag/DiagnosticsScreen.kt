@@ -1,6 +1,5 @@
 package com.timborja.tugma.diag
 
-import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,6 +27,7 @@ import androidx.lifecycle.viewModelScope
 import com.timborja.tugma.AppContainer
 import com.timborja.tugma.ui.ScreenScaffold
 import com.timborja.tugma.ui.containerViewModel
+import com.timborja.tugma.ui.shareText
 import kotlinx.coroutines.launch
 
 class DiagnosticsViewModel(c: AppContainer, context: android.app.Application) : ViewModel() {
@@ -70,7 +70,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 Button(onClick = vm::run, enabled = !vm.running) { Text(if (vm.checks.isEmpty()) "Run checks" else "Run again") }
                 OutlinedButton(
                     onClick = {
-                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, vm.report()), "Share report"))
+                        context.shareText(vm.report(), "Share report")
                     },
                     enabled = vm.checks.isNotEmpty() && !vm.running,
                 ) { Text("Share report") }

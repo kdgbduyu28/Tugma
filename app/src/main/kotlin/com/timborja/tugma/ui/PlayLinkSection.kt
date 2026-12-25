@@ -13,7 +13,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,7 +76,7 @@ fun PlayLinkSection(brand: Brand, id: String, onMessage: (String) -> Unit) {
                     Text(s.name, style = MaterialTheme.typography.bodyLarge)
                     Text(s.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
-                TextButton(onClick = { vm.remove(s) }) { Text("Remove") }
+                TextButton(onClick = { vm.remove(s) }, modifier = Modifier.described("Remove ${s.name}")) { Text("Remove") }
             }
         }
     }
@@ -95,10 +94,7 @@ fun PlayLinkSection(brand: Brand, id: String, onMessage: (String) -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL (http or https)") }, singleLine = true)
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Live radio stream", modifier = Modifier.weight(1f))
-                        Switch(checked = live, onCheckedChange = { live = it })
-                    }
+                    SwitchRow(live, { live = it }) { Text("Live radio stream", modifier = Modifier.weight(1f)) }
                     if (url.isNotBlank() && !station.isValidUrl) Text("That doesn't look like an http(s) link.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
             },

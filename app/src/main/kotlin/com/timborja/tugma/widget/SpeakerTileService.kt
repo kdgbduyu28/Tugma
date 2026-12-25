@@ -39,14 +39,14 @@ class SpeakerTileService : TileService() {
             withTimeoutOrNull(9_000) {
                 val control = SpeakerWidget.control(context, target)
                 if (control == null) {
-                    SpeakerWidget.save(context, "Can't find ${target.name}", null)
+                    SpeakerWidget.save(context, target, "Can't find ${target.name}", false)
                     return@withTimeoutOrNull
                 }
                 val before = runCatching { control.status() }.getOrNull()
                 if (action != null) runCatching { Shortcuts.perform(control, action, before) }
                 val after = if (action == null) before else runCatching { control.status() }.getOrNull()
-                SpeakerWidget.save(context, Shortcuts.summary(after, target.name), after?.transport == TransportState.PLAYING)
-            }
+                SpeakerWidget.save(context, target, Shortcuts.summary(after, target.name), after?.transport == TransportState.PLAYING)
+            } ?: SpeakerWidget.save(context, target, "No answer from ${target.name}", false)
             SpeakerWidget.updateAll(context)
             render()
         }

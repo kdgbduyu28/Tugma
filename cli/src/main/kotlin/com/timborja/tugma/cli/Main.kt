@@ -149,7 +149,7 @@ fun main(argv: Array<String>) {
     val demo = "--demo" in args.flags
     val fake = if (demo) FakeSonosHousehold() else null
     val fakeDlna = if (demo) FakeDlnaHousehold() else null
-    val base: HttpTransport = fake ?: LanOnlyTransport(OkHttpTransport())
+    val base: HttpTransport = fake ?: LanOnlyTransport(OkHttpTransport(OkHttpTransport.lanClient()))
     val transport = LoggingTransport(base, log)
     val dlnaTransport = LoggingTransport(fakeDlna ?: base, log)
     val discoverer: Discoverer = fake ?: SsdpDiscoverer(SonosClient.ZONE_PLAYER_ST)

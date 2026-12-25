@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import androidx.core.content.edit
+import com.timborja.tugma.bt.BtAddress
 import com.timborja.tugma.bt.soundcore.FakeSoundcoreQ30
 import com.timborja.tugma.bt.soundcore.SoundcoreDevice
 import com.timborja.tugma.bt.soundcore.SoundcoreModel
@@ -52,7 +53,7 @@ class SoundcoreRepository(
         }
         val device = adapter?.getRemoteDevice(address) ?: error("Bluetooth is unavailable")
         val uuid: UUID = SoundcoreUuids.pick(device.uuids?.map { it.uuid }.orEmpty())
-        return SoundcoreDevice(model, openRfcomm(context, address, uuid), log, address)
+        return SoundcoreDevice(model, openRfcomm(context, address, uuid), log, BtAddress.masked(address))
     }
 
     companion object {

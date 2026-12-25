@@ -1,5 +1,7 @@
 package com.timborja.tugma.ui
 
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -7,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,11 +45,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.timborja.tugma.core.CommandPlan
+import com.timborja.tugma.core.ShareText
 import com.timborja.tugma.sonos.Issue
 import com.timborja.tugma.sonos.Severity
 import com.timborja.tugma.sonos.SonosSpeaker
@@ -56,9 +66,39 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
-        modifier = modifier.padding(top = 8.dp, bottom = 4.dp),
+        // TalkBack can jump between headings, and may spell capitals out letter by letter.
+        modifier = modifier.padding(top = 8.dp, bottom = 4.dp).semantics { heading(); contentDescription = text },
     )
 }
+
+/** A switch and its label as one control: tap anywhere on the row, and TalkBack reads the label with the state. */
+@Composable
+fun SwitchRow(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, label: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        label()
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+/** Like [SwitchRow], with the checkbox first. */
+@Composable
+fun CheckRow(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, label: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.heightIn(min = 48.dp).toggleable(checked, role = Role.Checkbox, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        label()
+    }
+}
+
+/** What TalkBack says for a control whose visible label doesn't say what it's for, like one of several "Remove" buttons. */
+fun Modifier.described(text: String): Modifier = semantics { contentDescription = text }
 
 @Composable
 fun Badge(text: String, container: Color = MaterialTheme.colorScheme.secondaryContainer, content: Color = MaterialTheme.colorScheme.onSecondaryContainer) {
@@ -96,7 +136,7 @@ fun SpeakerPicker(
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         OutlinedCard(
-            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled) { open = true },
+            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.DropdownList) { open = true },
         ) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -144,11 +184,16 @@ private fun IssueRow(issue: Issue) {
         Severity.WARN -> Triple(Icons.Outlined.WarningAmber, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
         Severity.INFO -> Triple(Icons.Outlined.Info, MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onSurface)
     }
+    val spoken = when (issue.severity) {
+        Severity.BLOCK -> "Not possible"
+        Severity.WARN -> "Warning"
+        Severity.INFO -> "Note"
+    }
     Row(
-        Modifier.fillMaxWidth().background(bg, RoundedCornerShape(8.dp)).padding(10.dp),
+        Modifier.fillMaxWidth().background(bg, RoundedCornerShape(8.dp)).padding(10.dp).semantics(mergeDescendants = true) { },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(icon, contentDescription = issue.severity.name, tint = fg, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = spoken, tint = fg, modifier = Modifier.size(18.dp))
         Text(issue.message, style = MaterialTheme.typography.bodySmall, color = fg)
     }
 }
@@ -184,8 +229,7 @@ fun ConfirmPlanDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { acknowledged = !acknowledged }) {
-                    Checkbox(checked = acknowledged, onCheckedChange = { acknowledged = it })
+                CheckRow(acknowledged, { acknowledged = it }) {
                     Text("I've read the requests above", style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -195,6 +239,12 @@ fun ConfirmPlanDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** Opens Android's share sheet, with the start of very long text left out. */
+fun Context.shareText(text: String, title: String) {
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ShareText.fit(text))
+    startActivity(Intent.createChooser(send, title))
 }
 
 /** Breaks a one-line SOAP body into readable lines without touching its content. */

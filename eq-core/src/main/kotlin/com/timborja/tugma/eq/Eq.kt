@@ -40,6 +40,14 @@ data class EqProfile(
         preampDb = preampDb.coerceIn(EqMath.MIN_GAIN, EqMath.MAX_PREAMP),
         bands = bands.map { it.copy(gainDb = it.gainDb.coerceIn(EqMath.MIN_GAIN, EqMath.MAX_GAIN)) },
     )
+
+    /** This profile with only usable bands, or null when there are none (Android's effect needs at least one). */
+    internal fun usable(): EqProfile? {
+        val good = bands.filter { it.frequencyHz.isFinite() && it.frequencyHz > 0 && it.gainDb.isFinite() }
+            .sortedBy { it.frequencyHz }.distinctBy { it.frequencyHz }
+        if (good.isEmpty() || good.size > EqMath.MAX_BANDS) return null
+        return copy(preampDb = preampDb.takeIf { it.isFinite() } ?: 0.0, bands = good).clamped()
+    }
 }
 
 /** Built-in profiles, all on the 10-band graphic layout. */
@@ -88,6 +96,11 @@ data class EqLibrary(
         return copy(profiles = if (profiles.any { it.id == p.id }) profiles.map { if (it.id == p.id) clamped else it } else profiles + clamped)
     }
 
+    /** Drops profiles from a restored or damaged file that would crash the audio effect or clash with another id. */
+    fun sanitized(): EqLibrary = copy(
+        profiles = profiles.mapNotNull { it.usable() }.filter { it.id.isNotBlank() && EqPresets.byId(it.id) == null }.distinctBy { it.id },
+    )
+
     /** Removing a profile sends its devices back to the default. */
     fun remove(id: String): EqLibrary = copy(
         profiles = profiles.filter { it.id != id },
@@ -110,6 +123,7 @@ object EqMath {
     const val MIN_GAIN = -15.0
     const val MAX_GAIN = 15.0
     const val MAX_PREAMP = 6.0
+    const val MAX_BANDS = 64
     const val SAMPLE_RATE = 48_000.0
     const val TOP_EDGE_HZ = 20_000.0
 
@@ -195,6 +209,7 @@ object AutoEqImport {
         """^\s*Filter\s*\d*:\s*(ON|OFF)\s+([A-Z]+)\s+Fc\s+([\d.]+)\s*Hz(?:\s+Gain\s+(-?[\d.]+)\s*dB)?(?:\s+Q\s+([\d.]+))?""",
         RegexOption.IGNORE_CASE,
     )
+    private const val MAX_FILTER_GAIN = 60.0
     private val graphicRe = Regex("""^\s*GraphicEQ:\s*(.+)$""", RegexOption.IGNORE_CASE)
 
     fun parse(text: String, id: String, name: String): ImportResult {
@@ -207,7 +222,7 @@ object AutoEqImport {
         var preamp = 0.0
         val filters = mutableListOf<Biquad>()
         for (line in text.lines()) {
-            preampRe.find(line)?.let { preamp = it.groupValues[1].toDouble() }
+            preampRe.find(line)?.let { preamp = it.groupValues[1].toDoubleOrNull() ?: preamp }
             val m = filterRe.find(line) ?: continue
             if (m.groupValues[1].equals("OFF", true)) continue
             val type = when (m.groupValues[2].uppercase()) {
@@ -216,9 +231,15 @@ object AutoEqImport {
                 "HSC", "HS", "HSQ" -> FilterType.HIGH_SHELF
                 else -> { warnings += "Skipped unsupported filter type ${m.groupValues[2]} at ${m.groupValues[3]} Hz"; null }
             } ?: continue
-            val gain = m.groupValues[4].toDoubleOrNull() ?: 0.0
+            // "1.2.3" matches the pattern but isn't a number; a filter needs a frequency below half the sample rate.
+            val fc = m.groupValues[3].toDoubleOrNull() ?: 0.0
+            val gain = if (m.groupValues[4].isEmpty()) 0.0 else m.groupValues[4].toDoubleOrNull() ?: Double.NaN
+            if (fc <= 0 || fc >= EqMath.SAMPLE_RATE / 2 || gain !in -MAX_FILTER_GAIN..MAX_FILTER_GAIN) {
+                warnings += "Skipped a filter with an unusable frequency or gain at ${m.groupValues[3]} Hz"
+                continue
+            }
             val q = m.groupValues[5].toDoubleOrNull() ?: 0.707
-            filters += Biquad(type, m.groupValues[3].toDouble(), gain, q)
+            filters += Biquad(type, fc, gain, q)
         }
         require(filters.isNotEmpty()) { "No filters found. Expected an AutoEQ ParametricEQ.txt or GraphicEQ.txt file." }
         val bands = EqMath.THIRD_OCTAVE_31.map { f -> EqBand(f, filters.sumOf { it.magnitudeDb(f) }) }
@@ -230,7 +251,7 @@ object AutoEqImport {
             val parts = p.trim().split(Regex("\\s+"))
             val f = parts.getOrNull(0)?.toDoubleOrNull()
             val g = parts.getOrNull(1)?.toDoubleOrNull()
-            if (f != null && g != null && f > 0) EqBand(f, g) else null
+            if (f != null && g != null && f > 0 && f.isFinite() && g.isFinite()) EqBand(f, g) else null
         }
         require(points.size >= 2) { "GraphicEQ line has no frequency/gain pairs" }
         // GraphicEQ curves carry their own level; move the peak to 0 dB as a preamp, as AutoEQ does.
