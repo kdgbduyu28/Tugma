@@ -89,7 +89,7 @@ class GenaClient(private val transport: HttpTransport) {
 
 /**
  * A tiny HTTP server that accepts NOTIFY requests on the local network and emits them as
- * [GenaEvent]s. Only NOTIFY with an SID is accepted; everything else gets 400. Bodies are capped.
+ * [GenaEvent]s. Only NOTIFY with an SID is accepted; everything else gets 400. Headers and bodies are capped.
  */
 class GenaServer(private val bind: InetAddress? = null, private val port: Int = 0) {
     private var socket: ServerSocket? = null
@@ -125,9 +125,11 @@ class GenaServer(private val bind: InetAddress? = null, private val port: Int = 
         val input = BufferedInputStream(sock.getInputStream())
         val requestLine = input.readLine() ?: return@use
         val headers = mutableMapOf<String, String>()
+        var lines = 0
         while (true) {
             val line = input.readLine() ?: break
             if (line.isEmpty()) break
+            if (++lines > MAX_HEADERS) return@use
             val i = line.indexOf(':')
             if (i > 0) headers[line.substring(0, i).trim().uppercase()] = line.substring(i + 1).trim()
         }
@@ -167,5 +169,6 @@ class GenaServer(private val bind: InetAddress? = null, private val port: Int = 
 
     companion object {
         const val MAX_BODY = 256 * 1024
+        const val MAX_HEADERS = 100
     }
 }

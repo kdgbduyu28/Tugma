@@ -18,7 +18,8 @@ object MediaTime {
     fun parse(value: String?): Int? {
         val parts = value?.trim()?.split(':')?.takeIf { it.size == 3 } ?: return null
         val (h, m, s) = parts.map { it.substringBefore('.').toIntOrNull()?.takeIf { n -> n >= 0 } ?: return null }
-        return h * 3600 + m * 60 + s
+        // "99999999:00:00" from a confused device would wrap around to a negative length.
+        return (h * 3600L + m * 60L + s).takeIf { it <= Int.MAX_VALUE }?.toInt()
     }
 
     fun format(seconds: Int): String = seconds.coerceAtLeast(0).let { "%d:%02d:%02d".format(it / 3600, it / 60 % 60, it % 60) }

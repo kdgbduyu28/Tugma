@@ -79,7 +79,10 @@ class SsdpDiscoverer(
                 "ST: $st\r\n" +
                 "\r\n"
 
-        /** Parses an `HTTP/1.1 200 OK` search reply. Returns null for NOTIFYs or replies without LOCATION. */
+        private fun isHttpUrl(url: String): Boolean =
+            runCatching { URI(url) }.getOrNull()?.let { it.host != null && it.scheme?.lowercase() in setOf("http", "https") } == true
+
+        /** Parses an `HTTP/1.1 200 OK` search reply. Returns null for NOTIFYs or replies without a usable LOCATION. */
         fun parseResponse(text: String): SsdpResponse? {
             val lines = text.split("\r\n", "\n")
             if (lines.isEmpty() || !lines[0].startsWith("HTTP/", ignoreCase = true)) return null
@@ -89,7 +92,8 @@ class SsdpDiscoverer(
                 if (i <= 0) continue
                 headers[line.substring(0, i).trim().uppercase()] = line.substring(i + 1).trim()
             }
-            val location = headers["LOCATION"] ?: return null
+            // A location that isn't an http address can't be read, and would break the whole search later on.
+            val location = headers["LOCATION"]?.takeIf(::isHttpUrl) ?: return null
             return SsdpResponse(location, headers["ST"], headers["USN"], headers["SERVER"], headers)
         }
     }

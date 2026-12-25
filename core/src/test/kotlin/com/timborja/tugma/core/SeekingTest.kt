@@ -14,6 +14,7 @@ class SeekingTest {
         assertNull(MediaTime.parse("NOT_IMPLEMENTED"))
         assertNull(MediaTime.parse("0:-1:00"))
         assertNull(MediaTime.parse("1:05"))
+        assertNull(MediaTime.parse("999999999:00:00"), "too long to count in seconds")
         assertEquals("0:03:35", MediaTime.format(215))
         assertEquals("0:00:00", MediaTime.format(-3))
         assertEquals("3:35", MediaTime.clock(215))

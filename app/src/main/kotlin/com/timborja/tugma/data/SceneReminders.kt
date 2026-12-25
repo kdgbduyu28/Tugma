@@ -109,7 +109,7 @@ class SceneReminderReceiver : BroadcastReceiver() {
                                 scene.otherVolumes.isEmpty() -> "Applied."
                                 else -> "Applied; $others of ${scene.otherVolumes.size} other speakers' volumes set."
                             }
-                        } ?: "Timed out. Open Tugma and apply it from Scenes."
+                        } ?: "This took too long. Some rooms may already have changed; open Tugma to check."
                         SceneReminders.notify(context, scene, text, offerApply = false)
                     } finally {
                         pending.finish()

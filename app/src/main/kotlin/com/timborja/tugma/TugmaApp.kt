@@ -40,7 +40,7 @@ class AppContainer(context: Context) {
     val log: CommandLog = InMemoryCommandLog()
     val network = NetworkMonitor(context)
     val snapshots = SnapshotStore(context)
-    private val lanTransport = LoggingTransport(LanOnlyTransport(OkHttpTransport()), log)
+    private val lanTransport = LoggingTransport(LanOnlyTransport(OkHttpTransport(OkHttpTransport.lanClient())), log)
     /** Live UPnP event subscriptions (Sonos speaker screen). */
     val events = EventHub(context, lanTransport)
     val sonos = SonosRepository(

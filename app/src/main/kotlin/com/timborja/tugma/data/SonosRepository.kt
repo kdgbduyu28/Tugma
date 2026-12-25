@@ -32,11 +32,14 @@ import com.timborja.tugma.sonos.demo.FakeSonosHousehold
 import com.timborja.tugma.upnp.Discoverer
 import com.timborja.tugma.upnp.HttpTransport
 import com.timborja.tugma.upnp.LoggingTransport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 data class HouseholdUi(
@@ -185,6 +188,7 @@ class SonosRepository(
 
     /** Full refresh: SSDP search + manual hosts + previously known speakers. */
     override suspend fun refresh() = mutex.withLock {
+        val forDemo = demo
         publish(_state.value.copy(loading = true, error = null))
         try {
             val h = household()
@@ -194,8 +198,13 @@ class SonosRepository(
             val seeds = (discovered + manual + previous).distinct()
             if (seeds.isEmpty()) throw NoSpeakersFoundException()
             val state = h.load(seeds)
+            if (demo != forDemo) return@withLock // demo mode was switched meanwhile; these belong to the other list
             publish(HouseholdUi(household = state, loadedOnce = true))
+        } catch (e: CancellationException) {
+            publish(_state.value.copy(loading = false))
+            throw e
         } catch (e: Exception) {
+            if (demo != forDemo) return@withLock
             publish(_state.value.copy(loading = false, error = describe(e), loadedOnce = true))
         }
     }
@@ -210,7 +219,8 @@ class SonosRepository(
         if (before != null) {
             snapshots.save(TopologySnapshot.of(UUID.randomUUID().toString(), confirmed.plan.title, before, clock()))
         }
-        val result = runCatching { client().execute(confirmed) }.map { }
+        // Leaving the screen mustn't stop a plan halfway, with only some rooms changed.
+        val result = withContext(NonCancellable) { runCatching { client().execute(confirmed) }.map { } }
         refresh()
         return result.recoverCatching { throw IllegalStateException(describe(it), it) }
     }

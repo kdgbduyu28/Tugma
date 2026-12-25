@@ -1,9 +1,17 @@
 package com.timborja.tugma.upnp
 
 import com.timborja.tugma.core.InMemoryCommandLog
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dns
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import java.io.IOException
+import java.net.InetAddress
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -89,9 +97,54 @@ class SsdpTest {
     }
 
     @Test
+    fun `replies with an unusable location are ignored`() {
+        for (bad in listOf("", "not a url", "http://", "http:///description.xml", "file:///etc/passwd", "/description.xml", "http://[broken/")) {
+            assertNull(SsdpDiscoverer.parseResponse("HTTP/1.1 200 OK\r\nLOCATION: $bad\r\nST: x\r\n\r\n"), bad)
+        }
+    }
+
+    @Test
     fun `ignores notify and replies without location`() {
         assertNull(SsdpDiscoverer.parseResponse("NOTIFY * HTTP/1.1\r\nLOCATION: http://x/\r\n\r\n"))
         assertNull(SsdpDiscoverer.parseResponse("HTTP/1.1 200 OK\r\nST: x\r\n\r\n"))
+    }
+}
+
+class OkHttpTransportTest {
+    private val server = MockWebServer()
+
+    @AfterEach
+    fun stop() = server.shutdown()
+
+    @Test
+    fun `a speaker dropping off halfway through its answer is an error, not a hang`() = runBlocking {
+        server.enqueue(MockResponse().setBody("x".repeat(10_000)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+        server.start()
+        val result = withTimeoutOrNull(15_000) { runCatching { OkHttpTransport().execute(HttpRequest("GET", server.url("/").toString())) } }
+        assertTrue(result?.exceptionOrNull() is IOException, "got $result")
+    }
+
+    @Test
+    fun `endless answers are cut off`() = runBlocking {
+        server.enqueue(MockResponse().setBody("x".repeat(OkHttpTransport.MAX_BODY_BYTES.toInt() + 1)))
+        server.enqueue(MockResponse().setBody("ok"))
+        server.start()
+        val transport = OkHttpTransport()
+        assertTrue("too large" in assertFailsWith<IOException> { transport.execute(HttpRequest("GET", server.url("/").toString())) }.message!!)
+        assertEquals("ok", transport.execute(HttpRequest("GET", server.url("/").toString())).body)
+    }
+
+    @Test
+    fun `redirects off the local network are refused`() = runBlocking {
+        server.start()
+        // Resolves to this machine, so the test needs no internet; the name still isn't a local one.
+        val dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> = listOf(InetAddress.getLoopbackAddress())
+        }
+        val client = OkHttpTransport.lanClient().newBuilder().dns(dns).build()
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "http://tracker.example:${server.port}/"))
+        assertFailsWith<NotLocalNetworkException> { OkHttpTransport(client).execute(HttpRequest("GET", "http://127.0.0.1:${server.port}/")) }
+        assertEquals(1, server.requestCount)
     }
 }
 

@@ -16,6 +16,7 @@ import com.timborja.tugma.core.CommandLog
 import com.timborja.tugma.core.PlaybackControl
 import com.timborja.tugma.core.SourceState
 import com.timborja.tugma.core.SpeakerSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +49,7 @@ class CastRepository(
     private fun client() = CastClient(if (demo) fake else realConnector, log)
 
     override suspend fun refresh() = mutex.withLock {
+        val forDemo = demo
         _summaries.update { it.copy(loading = true, error = null) }
         try {
             val discovered = (if (demo) fake else realDiscoverer).discover()
@@ -60,9 +62,14 @@ class CastRepository(
             val found = (discovered + manual)
                 .distinctBy { it.id }
                 .sortedWith(compareBy({ it.isGroup }, { it.name.lowercase() }))
+            if (demo != forDemo) return@withLock // demo mode was switched meanwhile; these belong to the other list
             devices.value = found
             _summaries.value = SourceState(speakers = found.map { it.toSummary() }, loadedOnce = true)
+        } catch (e: CancellationException) {
+            _summaries.update { it.copy(loading = false) }
+            throw e
         } catch (e: Exception) {
+            if (demo != forDemo) return@withLock
             _summaries.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName, loadedOnce = true) }
         }
     }

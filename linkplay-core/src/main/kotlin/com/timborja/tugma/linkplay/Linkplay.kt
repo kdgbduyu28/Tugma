@@ -17,6 +17,8 @@ import com.timborja.tugma.core.SpeakerSummary
 import com.timborja.tugma.core.TransportState
 import com.timborja.tugma.upnp.HttpRequest
 import com.timborja.tugma.upnp.HttpTransport
+import com.timborja.tugma.upnp.LanOnlyRedirects
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -95,6 +97,8 @@ class LinkplayClient(private val transport: HttpTransport) {
                 val r = transport.execute(HttpRequest("GET", url(host, command, secure)))
                 if (r.status in 200..299) return r.body to secure
                 last = IOException("HTTP ${r.status} from $host")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 last = e
             }
@@ -128,8 +132,7 @@ class LinkplayClient(private val transport: HttpTransport) {
         for (req in confirmed.plan.requests) {
             val r = transport.execute(HttpRequest(req.method, req.url, req.headers, null))
             if (r.status !in 200..299) throw IOException("${req.label}: HTTP ${r.status}")
-            val b = r.body.trim().lowercase()
-            if (b.startsWith("failed") || b.contains("unknown command")) throw IOException("${req.label}: speaker answered \"${r.body.trim()}\"")
+            if (refused(r.body)) throw IOException("${req.label}: speaker answered \"${r.body.trim()}\"")
         }
     }
 
@@ -138,6 +141,9 @@ class LinkplayClient(private val transport: HttpTransport) {
     internal fun parse(body: String): JsonObject? = runCatching { json.parseToJsonElement(body.trim()).jsonObject }.getOrNull()
 
     companion object {
+        /** Linkplay answers HTTP 200 even when it didn't do what was asked. */
+        fun refused(reply: String): Boolean = reply.trim().lowercase().let { it.startsWith("failed") || it.contains("unknown command") }
+
         /** Linkplay URL-decodes the command, so only characters that would break the query need escaping. */
         fun url(host: String, command: String, https: Boolean): String {
             val encoded = command.replace("%", "%25").replace("+", "%2b").replace(" ", "%20").replace("&", "%26").replace("#", "%23")
@@ -180,7 +186,10 @@ class LinkplayPlayback(private val client: LinkplayClient, private val d: Linkpl
         )
     }
 
-    private suspend fun cmd(c: String) { client.command(d.host, c, d.https) }
+    private suspend fun cmd(c: String) {
+        val reply = client.command(d.host, c, d.https).first
+        if (LinkplayClient.refused(reply)) throw IOException("the speaker answered \"${reply.trim().take(80)}\"")
+    }
 
     /** `curpos` and `totlen` are milliseconds; `totlen` is 0 for radio. */
     override suspend fun position(): MediaPosition? {
@@ -297,7 +306,8 @@ class LinkplayHousehold(private val client: LinkplayClient) {
 
 /**
  * OkHttp client that accepts self-signed certificates (WiiM serves its API over HTTPS with one).
- * Only use it behind LanOnlyTransport, which refuses anything but private-network hosts.
+ * Only use it behind LanOnlyTransport, which refuses anything but private-network hosts; redirects
+ * to other hosts are refused here.
  */
 object LinkplayHttp {
     fun lanClient(): OkHttpClient {
@@ -312,6 +322,7 @@ object LinkplayHttp {
             .hostnameVerifier { _, _ -> true }
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
+            .addNetworkInterceptor(LanOnlyRedirects)
             .build()
     }
 }

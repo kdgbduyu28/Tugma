@@ -5,9 +5,10 @@ import com.timborja.tugma.core.LogEntry
 import com.timborja.tugma.upnp.LanAddress
 import com.timborja.tugma.upnp.NotLocalNetworkException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -26,6 +27,8 @@ import java.security.cert.X509Certificate
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /** One CASTV2 message (`CastMessage` protobuf from Chromium's cast_channel.proto). */
 data class CastMessage(
@@ -35,8 +38,8 @@ data class CastMessage(
     val payloadUtf8: String?,
 ) {
     val json: JsonObject? by lazy { payloadUtf8?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() } }
-    val type: String? get() = json?.get("type")?.jsonPrimitive?.contentOrNull
-    val requestId: Int? get() = json?.get("requestId")?.jsonPrimitive?.intOrNull
+    val type: String? get() = (json?.get("type") as? JsonPrimitive)?.contentOrNull
+    val requestId: Int? get() = (json?.get("requestId") as? JsonPrimitive)?.intOrNull
 }
 
 /**
@@ -86,11 +89,11 @@ object CastFrames {
             val field = (key ushr 3).toInt()
             when ((key and 7).toInt()) {
                 0 -> varint()
-                1 -> i += 8
-                5 -> i += 4
+                1 -> { if (bytes.size - i < 8) throw IOException("Truncated field $field"); i += 8 }
+                5 -> { if (bytes.size - i < 4) throw IOException("Truncated field $field"); i += 4 }
                 2 -> {
                     val len = varint().toInt()
-                    if (len < 0 || i + len > bytes.size) throw IOException("Bad length $len")
+                    if (len < 0 || len > bytes.size - i) throw IOException("Bad length $len")
                     val s = String(bytes, i, len, Charsets.UTF_8)
                     i += len
                     when (field) {
@@ -143,14 +146,24 @@ fun interface CastConnector {
  * certificate isn't verified, which is only acceptable because [LanAddress] limits this to the LAN.
  */
 class TlsCastConnector(private val connectTimeoutMillis: Int = 4_000) : CastConnector {
-    override suspend fun connect(host: String, port: Int): CastConnection = withContext(Dispatchers.IO) {
+    override suspend fun connect(host: String, port: Int): CastConnection {
         if (!LanAddress.isLocal(host)) throw NotLocalNetworkException(host)
-        val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(TrustLanDevices), SecureRandom()) }
-        val socket = context.socketFactory.createSocket() as SSLSocket
-        socket.connect(InetSocketAddress(host, port), connectTimeoutMillis)
-        socket.soTimeout = 15_000
-        socket.startHandshake()
-        SocketCastConnection(socket)
+        val socket = withContext(Dispatchers.IO) {
+            val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(TrustLanDevices), SecureRandom()) }
+            context.socketFactory.createSocket() as SSLSocket
+        }
+        try {
+            return blockingOn(socket) {
+                socket.connect(InetSocketAddress(host, port), connectTimeoutMillis)
+                socket.soTimeout = connectTimeoutMillis // something that accepts but never talks TLS
+                socket.startHandshake()
+                socket.soTimeout = 15_000
+                SocketCastConnection(socket)
+            }
+        } catch (t: Throwable) {
+            closeInBackground(socket)
+            throw t
+        }
     }
 
     private object TrustLanDevices : X509TrustManager {
@@ -160,18 +173,29 @@ class TlsCastConnector(private val connectTimeoutMillis: Int = 4_000) : CastConn
     }
 }
 
+private val ioExecutor = Dispatchers.IO.asExecutor()
+
+/** Closing a TLS socket writes to the network, which Android forbids on the main thread. */
+private fun closeInBackground(socket: SSLSocket) = ioExecutor.execute { runCatching { socket.close() } }
+
+/** Blocking work on [socket]. Cancelling closes the socket: a blocked read ignores thread interrupts, so timeouts would overrun. */
+private suspend fun <T> blockingOn(socket: SSLSocket, work: () -> T): T = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation { closeInBackground(socket) }
+    ioExecutor.execute { runCatching(work).fold({ cont.resume(it) }, { cont.resumeWithException(it) }) }
+}
+
 private class SocketCastConnection(private val socket: SSLSocket) : CastConnection {
     private val input = DataInputStream(socket.inputStream)
     private val output = socket.outputStream
 
-    override suspend fun send(message: CastMessage) = withContext(Dispatchers.IO) {
+    override suspend fun send(message: CastMessage) = blockingOn(socket) {
         synchronized(output) {
             output.write(CastFrames.frame(message))
             output.flush()
         }
     }
 
-    override suspend fun receive(): CastMessage = runInterruptible(Dispatchers.IO) {
+    override suspend fun receive(): CastMessage = blockingOn(socket) {
         val length = input.readInt()
         if (length <= 0 || length > MAX_FRAME) throw IOException("Bad Cast frame length $length")
         val body = ByteArray(length)
@@ -179,9 +203,7 @@ private class SocketCastConnection(private val socket: SSLSocket) : CastConnecti
         CastFrames.decode(body)
     }
 
-    override fun close() {
-        runCatching { socket.close() }
-    }
+    override fun close() = closeInBackground(socket)
 
     companion object {
         const val MAX_FRAME = 64 * 1024
@@ -229,21 +251,11 @@ class CastSession internal constructor(
         var error: String? = null
         try {
             send(namespace, destination, body)
-            reply = withTimeout(timeoutMillis) {
-                while (true) {
-                    val m = conn.receive()
-                    if (m.namespace == CastNamespaces.HEARTBEAT && m.type == "PING") {
-                        send(CastNamespaces.HEARTBEAT, m.sourceId, buildJsonObject { put("type", JsonPrimitive("PONG")) })
-                        continue
-                    }
-                    if (m.requestId == id) return@withTimeout m
-                }
-                @Suppress("UNREACHABLE_CODE") error("unreachable")
-            }
+            reply = withTimeoutOrNull(timeoutMillis) { replyTo(id) } ?: throw CastException("The device didn't answer in time")
             val json = reply.json ?: throw CastException("Unreadable reply to ${payload["type"]}")
             val type = reply.type
             if (type in ERROR_TYPES) {
-                throw CastException("Cast device answered $type" + (json["reason"]?.jsonPrimitive?.contentOrNull?.let { ": $it" } ?: ""))
+                throw CastException("Cast device answered $type" + ((json["reason"] as? JsonPrimitive)?.contentOrNull?.let { ": $it" } ?: ""))
             }
             return json
         } catch (e: Exception) {
@@ -264,6 +276,17 @@ class CastSession internal constructor(
                     error = error,
                 ),
             )
+        }
+    }
+
+    private suspend fun replyTo(id: Int): CastMessage {
+        while (true) {
+            val m = conn.receive()
+            if (m.namespace == CastNamespaces.HEARTBEAT && m.type == "PING") {
+                send(CastNamespaces.HEARTBEAT, m.sourceId, buildJsonObject { put("type", JsonPrimitive("PONG")) })
+                continue
+            }
+            if (m.requestId == id) return m
         }
     }
 

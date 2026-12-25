@@ -4,6 +4,7 @@ import com.timborja.tugma.cast.demo.FakeCastHousehold
 import com.timborja.tugma.core.InMemoryCommandLog
 import com.timborja.tugma.core.TransportState
 import com.timborja.tugma.upnp.NotLocalNetworkException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -43,6 +44,15 @@ class CastFramesTest {
         assertEquals("n", CastFrames.decode(withExtra).namespace)
         assertFailsWith<java.io.IOException> { CastFrames.decode(byteArrayOf(0x12, 0x10, 0x41)) }
     }
+
+    @Test
+    fun `lengths that overflow or run past the end are errors`() {
+        // Field 2 with length Int.MAX_VALUE: position + length wraps around to a negative number.
+        val huge = byteArrayOf(0x12, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x07, 0x41)
+        assertFailsWith<java.io.IOException> { CastFrames.decode(huge) }
+        assertFailsWith<java.io.IOException> { CastFrames.decode(byteArrayOf(0x41, 0x01)) } // fixed64 with one byte
+        assertFailsWith<java.io.IOException> { CastFrames.decode(byteArrayOf(0x45, 0x01)) } // fixed32 with one byte
+    }
 }
 
 class CastJsonTest {
@@ -69,6 +79,22 @@ class CastJsonTest {
         assertEquals("Ben&Ben", ms.artist)
         assertEquals(TransportState.TRANSITIONING, CastJson.transport(ms.playerState))
         assertNull(CastJson.mediaStatus(Json.parseToJsonElement("""{"type":"MEDIA_STATUS","status":[]}""").jsonObject))
+    }
+
+    @Test
+    fun `nulls and wrong types where objects belong don't break status`() {
+        fun json(s: String) = Json.parseToJsonElement(s).jsonObject
+        val loading = CastJson.mediaStatus(json("""{"status":[{"mediaSessionId":3,"playerState":"BUFFERING","media":{"metadata":null,"duration":null}}]}"""))!!
+        assertEquals(3, loading.mediaSessionId)
+        assertNull(loading.title)
+        assertNull(loading.durationSeconds)
+        assertNull(CastJson.mediaStatus(json("""{"status":[null]}""")))
+        assertEquals(3, CastJson.mediaStatus(json("""{"status":[{"mediaSessionId":3,"media":null}]}"""))?.mediaSessionId)
+
+        val odd = CastJson.receiverStatus(json("""{"status":{"volume":null,"applications":[null,{"appId":"X","namespaces":[null,"a"]}]}}"""))
+        assertNull(odd.volumeLevel)
+        assertEquals(listOf("X"), odd.apps.map { it.appId })
+        assertNull(CastMessage("s", "d", "n", """{"type":{},"requestId":[1]}""").type)
     }
 
     @Test
@@ -151,6 +177,21 @@ class CastPlaybackTest {
     @Test
     fun `tls connector refuses public hosts`() = runTest {
         assertFailsWith<NotLocalNetworkException> { TlsCastConnector().connect("8.8.8.8", 8009) }
+    }
+}
+
+class CastTimeoutTest {
+    @Test
+    fun `a silent device is reported as not answering`() = runTest {
+        var closed = false
+        val silent = object : CastConnection {
+            override suspend fun send(message: CastMessage) = Unit
+            override suspend fun receive(): CastMessage = awaitCancellation()
+            override fun close() { closed = true }
+        }
+        val e = assertFailsWith<CastException> { CastPlayback(CastClient({ _, _ -> silent }, timeoutMillis = 2_000), "192.168.50.9", 8009).status() }
+        assertTrue("didn't answer" in e.message!!)
+        assertTrue(closed)
     }
 }
 
