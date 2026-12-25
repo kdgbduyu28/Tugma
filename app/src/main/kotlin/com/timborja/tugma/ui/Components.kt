@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.timborja.tugma.core.CommandPlan
+import com.timborja.tugma.core.ShareText
 import com.timborja.tugma.sonos.Issue
 import com.timborja.tugma.sonos.Severity
 import com.timborja.tugma.sonos.SonosSpeaker
