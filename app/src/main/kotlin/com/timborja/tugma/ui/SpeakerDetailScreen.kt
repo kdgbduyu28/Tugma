@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -45,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
@@ -244,17 +247,17 @@ fun SpeakerDetailScreen(
                         "${speaker.host}:${speaker.port}",
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.clickable(onClickLabel = "Copy address") {
+                        modifier = Modifier.clickable(onClickLabel = "Copy address", role = Role.Button) {
                             clipboard.setText(androidx.compose.ui.text.AnnotatedString(speaker.host))
                             vm.message = "Copied ${speaker.host}"
-                        },
+                        }.heightIn(min = 48.dp).wrapContentHeight(),
                     )
                     Text(speaker.id, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     speaker.roleLabel?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     Text("Supports: " + capabilityLabels(caps).joinToString(", ").ifEmpty { "nothing Tugma can control yet" }, style = MaterialTheme.typography.bodySmall)
                     val hiddenSet by vm.hidden.collectAsState()
                     val isHidden = "${brand.name}|$id" in hiddenSet
-                    Row {
+                    FlowRow {
                         androidx.compose.material3.TextButton(onClick = { vm.setHidden(!isHidden) }) {
                             Text(if (isHidden) "Show in Speakers list" else "Hide from Speakers list")
                         }
@@ -315,7 +318,7 @@ fun SpeakerDetailScreen(
                     Text(
                         status?.volume?.let { "${current.toInt()}" } ?: "–",
                         style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.width(40.dp).padding(start = 8.dp),
+                        modifier = Modifier.widthIn(min = 40.dp).padding(start = 8.dp),
                     )
                 }
                 Text("Your phone's volume buttons control this speaker while this screen is open.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -349,7 +352,7 @@ fun SpeakerDetailScreen(
 
             if (speaker.brand == Brand.SONOS && (Capability.STEREO_PAIR in caps || Capability.HT_PRIMARY in caps)) {
                 SectionLabel("Bonding")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (Capability.STEREO_PAIR in caps) OutlinedButton(onClick = { onPair(id) }) { Text("Stereo pair…") }
                     if (Capability.HT_PRIMARY in caps) OutlinedButton(onClick = { onHomeTheater(id) }) { Text("Home theater…") }
                 }

@@ -456,13 +456,13 @@ private fun SpeakerCard(
                             Text("${other.hostLabel} · ${other.uuid}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (s.role is BondRole.HtPrimary) {
-                            TextButton(onClick = { onRemoveSatellite(other.uuid) }) { Text("Remove") }
+                            TextButton(onClick = { onRemoveSatellite(other.uuid) }, modifier = Modifier.described("Remove $label")) { Text("Remove") }
                         }
                     }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (s.role) {
                     is BondRole.StereoLeft -> OutlinedButton(onClick = onSeparate) {
                         Icon(Icons.AutoMirrored.Outlined.CallSplit, null, Modifier.size(18.dp)); Spacer(Modifier.size(6.dp)); Text("Separate pair")

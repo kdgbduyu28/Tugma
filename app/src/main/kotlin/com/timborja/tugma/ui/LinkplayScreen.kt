@@ -13,7 +13,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -119,7 +118,7 @@ fun LinkplayScreen(onBack: () -> Unit) {
                             ChannelRow(g.name, g.channel) { ch -> vm.pending = LinkplayPlanner.setChannel(host, null, g, ch) }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(g.ip, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                OutlinedButton(onClick = { vm.pending = LinkplayPlanner.kick(host, g.ip, g.name) }) { Text("Remove") }
+                                OutlinedButton(onClick = { vm.pending = LinkplayPlanner.kick(host, g.ip, g.name) }, modifier = Modifier.described("Remove ${g.name}")) { Text("Remove") }
                             }
                         }
                         OutlinedButton(onClick = { vm.pending = LinkplayPlanner.ungroup(host) }) { Text("Ungroup all") }
@@ -132,8 +131,7 @@ fun LinkplayScreen(onBack: () -> Unit) {
                 SectionLabel("New group")
                 DevicePicker("Host", standalone, vm.newHost) { vm.newHost = it; vm.newGuests.remove(it) }
                 standalone.filter { it.uuid != vm.newHost }.forEach { d ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = d.uuid in vm.newGuests, onCheckedChange = { on -> if (on) vm.newGuests.add(d.uuid) else vm.newGuests.remove(d.uuid) })
+                    CheckRow(d.uuid in vm.newGuests, { on -> if (on) vm.newGuests.add(d.uuid) else vm.newGuests.remove(d.uuid) }) {
                         Text("${d.name} · ${d.hardware ?: "?"}", style = MaterialTheme.typography.bodyMedium)
                     }
                 }

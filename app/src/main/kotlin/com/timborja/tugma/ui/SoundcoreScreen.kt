@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -33,6 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -243,14 +246,17 @@ private fun ConnectedSettings(vm: SoundcoreViewModel, state: SoundcoreState, mod
         Text("Custom", style = MaterialTheme.typography.titleSmall)
         SoundcoreEq.BANDS_HZ.forEachIndexed { i, hz ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (hz >= 1000) "${hz / 1000.0}k" else "$hz", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(52.dp))
+                Text(if (hz >= 1000) "${hz / 1000.0}k" else "$hz", style = MaterialTheme.typography.labelMedium, modifier = Modifier.widthIn(min = 52.dp))
                 Slider(
                     value = vm.customEq[i].toFloat(),
                     onValueChange = { vm.customEq[i] = (it / 5).roundToInt() * 5 }, // 0.5 dB steps
                     valueRange = SoundcoreEq.MIN_TENTHS.toFloat()..SoundcoreEq.MAX_TENTHS.toFloat(),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).semantics {
+                        contentDescription = "$hz hertz"
+                        stateDescription = "%+.1f decibels".format(vm.customEq[i] / 10.0)
+                    },
                 )
-                Text("%+.1f".format(vm.customEq[i] / 10.0), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(48.dp))
+                Text("%+.1f".format(vm.customEq[i] / 10.0), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium, modifier = Modifier.widthIn(min = 48.dp))
             }
         }
         Button(onClick = vm::applyCustom) { Text("Send custom EQ") }
@@ -270,7 +276,7 @@ private fun ConnectedSettings(vm: SoundcoreViewModel, state: SoundcoreState, mod
 
 @Composable
 private fun BatteryText(label: String, b: Battery) {
-    Column {
+    Column(Modifier.semantics(mergeDescendants = true) { }) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text("${b.percent}%" + if (b.charging) " · charging" else "", style = MaterialTheme.typography.titleMedium)
     }

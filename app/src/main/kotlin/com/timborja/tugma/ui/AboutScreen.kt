@@ -2,6 +2,8 @@ package com.timborja.tugma.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -10,7 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -67,6 +68,7 @@ class AboutViewModel(private val c: AppContainer) : ViewModel() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AboutScreen(onDiagnostics: () -> Unit) {
     val vm = containerViewModel { AboutViewModel(it) }
@@ -120,7 +122,7 @@ fun AboutScreen(onDiagnostics: () -> Unit) {
             val theme by vm.theme.collectAsState()
             val wallpaper by vm.wallpaperColors.collectAsState()
             Text("Appearance", style = MaterialTheme.typography.bodyLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThemeMode.entries.forEach { m ->
                     androidx.compose.material3.FilterChip(selected = theme == m, onClick = { vm.setTheme(m) }, label = { Text(m.label) })
                 }
@@ -141,7 +143,7 @@ fun AboutScreen(onDiagnostics: () -> Unit) {
                 hosts.sorted().forEach { h ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(h, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        OutlinedButton(onClick = { vm.removeHost(h) }) { Text("Forget") }
+                        OutlinedButton(onClick = { vm.removeHost(h) }, modifier = Modifier.described("Forget $h")) { Text("Forget") }
                     }
                 }
             }
@@ -152,7 +154,7 @@ fun AboutScreen(onDiagnostics: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { exporter.launch("tugma-backup.json") }) { Text("Save backup…") }
                 OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text("Restore…") }
             }
@@ -179,12 +181,11 @@ fun AboutScreen(onDiagnostics: () -> Unit) {
 
 @Composable
 private fun SettingRow(title: String, body: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    SwitchRow(checked, onChange) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 

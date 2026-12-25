@@ -18,13 +18,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,10 +50,12 @@ import com.timborja.tugma.bt.soundcore.SoundcoreUuids
 import com.timborja.tugma.core.readAtMost
 import com.timborja.tugma.sonos.Issue
 import com.timborja.tugma.sonos.Severity
+import com.timborja.tugma.ui.CheckRow
 import com.timborja.tugma.ui.IssueList
 import com.timborja.tugma.ui.MonoBlock
 import com.timborja.tugma.ui.ScreenScaffold
 import com.timborja.tugma.ui.SectionLabel
+import com.timborja.tugma.ui.SwitchRow
 import com.timborja.tugma.ui.containerViewModel
 import com.timborja.tugma.ui.shareText
 import kotlinx.coroutines.CancellationException
@@ -227,10 +227,7 @@ fun ProtocolLabScreen(onBack: () -> Unit) {
             val live = vm.section in listOf(LabSection.RFCOMM, LabSection.BLE, LabSection.USB)
             if (live) {
                 IssueList(listOf(Issue(Severity.WARN, "Raw bytes go straight to the device. The wrong ones can change settings, reset it or, rarely, brick it. Only send what you've seen the official app send.")))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("I understand", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    Switch(checked = vm.armed, onCheckedChange = { vm.armed = it })
-                }
+                SwitchRow(vm.armed, { vm.armed = it }) { Text("I understand", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f)) }
             }
             if ((vm.section == LabSection.RFCOMM || vm.section == LabSection.BLE) && !hasPermission && Build.VERSION.SDK_INT >= 31) {
                 FilledTonalButton(onClick = { permission.launch(Manifest.permission.BLUETOOTH_CONNECT) }) { Text("Allow Nearby devices") }
@@ -253,7 +250,7 @@ fun ProtocolLabScreen(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 SectionLabel("Session log")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { share(vm.log.text()) }, enabled = entries.isNotEmpty()) { Text("Share") }
                     OutlinedButton(onClick = vm.log::clear, enabled = entries.isNotEmpty()) { Text("Clear") }
                     OutlinedButton(
@@ -290,10 +287,9 @@ private fun RfcommSection(vm: LabViewModel) {
             vm.uuids.forEach { u -> FilterChip(selected = vm.uuid == u, onClick = { vm.uuid = u }, label = { Text(uuidName(u)) }) }
         }
         vm.uuid?.let { Text(it.toString(), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = vm::refreshServices) { Text("Re-read services") }
-            Checkbox(checked = vm.insecure, onCheckedChange = { vm.insecure = it })
-            Text("Insecure socket", style = MaterialTheme.typography.bodySmall)
+            CheckRow(vm.insecure, { vm.insecure = it }) { Text("Insecure socket", style = MaterialTheme.typography.bodySmall) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (connected) OutlinedButton(onClick = vm::disconnectRfcomm) { Text("Disconnect") }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,7 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,11 +58,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -220,20 +225,20 @@ fun HeadphonesScreen(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("EQ profile: ${lib.profileFor(out.key).name}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        ProfileMenu("Change", lib, includeDefault = true) { id -> vm.assign(out.key, id, out.label) }
+                        ProfileMenu("Change", "Change the EQ profile for ${out.label}", lib, includeDefault = true) { id -> vm.assign(out.key, id, out.label) }
                     }
                 }
             }
 
             // On/off and what the EQ is attached to.
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            SwitchRow(
+                enabled,
+                { on -> if (on && Build.VERSION.SDK_INT >= 33) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else vm.setEnabled(on) },
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text("Equalizer", style = MaterialTheme.typography.titleMedium)
                     Text(statusText(enabled, status), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(checked = enabled, onCheckedChange = { on ->
-                    if (on && Build.VERSION.SDK_INT >= 33) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else vm.setEnabled(on)
-                })
             }
             if (enabled && status.running && !status.globalAttached) {
                 IssueList(
@@ -254,7 +259,7 @@ fun HeadphonesScreen(
                     Text(shown.name + if (vm.draft != null) " · edited" else "", style = MaterialTheme.typography.titleMedium)
                     Text(sourceLabel(shown), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                ProfileMenu("Open", lib, includeDefault = false) { id -> id?.let(vm::select) }
+                ProfileMenu("Open", "Open an EQ profile", lib, includeDefault = false) { id -> id?.let(vm::select) }
             }
             ResponseCurve(shown)
             if (shown.headroomDb > 0.5) {
@@ -306,14 +311,17 @@ fun HeadphonesScreen(
                         Text(d.name, style = MaterialTheme.typography.bodyLarge)
                         Text("Demo device: fake Soundcore earbuds for trying the settings screen", style = MaterialTheme.typography.bodySmall)
                     }
-                    TextButton(onClick = { onSoundcore(d.address, d.name) }) { Text("Settings") }
+                    TextButton(onClick = { onSoundcore(d.address, d.name) }, modifier = Modifier.described("Settings for ${d.name}")) { Text("Settings") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(RedmiBudsRepository.DEMO_NAME, style = MaterialTheme.typography.bodyLarge)
                         Text("Demo device: fake Redmi Buds, including the pairing handshake", style = MaterialTheme.typography.bodySmall)
                     }
-                    TextButton(onClick = { onRedmi(RedmiBudsRepository.DEMO_ADDRESS, RedmiBudsRepository.DEMO_NAME) }) { Text("Settings") }
+                    TextButton(
+                        onClick = { onRedmi(RedmiBudsRepository.DEMO_ADDRESS, RedmiBudsRepository.DEMO_NAME) },
+                        modifier = Modifier.described("Settings for ${RedmiBudsRepository.DEMO_NAME}"),
+                    ) { Text("Settings") }
                 }
             }
             when {
@@ -401,14 +409,20 @@ private fun frequencyLabel(hz: Double): String = if (hz >= 1000) "${(hz / 1000).
 @Composable
 private fun GainSlider(label: String, value: Double, range: ClosedFloatingPointRange<Float>, onChange: (Double) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(64.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.widthIn(min = 64.dp))
         Slider(
             value = value.toFloat().coerceIn(range),
             onValueChange = { onChange((it * 2).roundToInt() / 2.0) }, // 0.5 dB steps
             valueRange = range,
-            modifier = Modifier.weight(1f),
+            // Half-decibel steps for TalkBack and keyboards too; the tick marks would only be clutter.
+            steps = ((range.endInclusive - range.start) * 2).roundToInt() - 1,
+            colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent),
+            modifier = Modifier.weight(1f).semantics {
+                contentDescription = label
+                stateDescription = "%+.1f decibels".format(value)
+            },
         )
-        Text("%+.1f".format(value), style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, modifier = Modifier.width(48.dp).padding(start = 6.dp))
+        Text("%+.1f".format(value), style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, modifier = Modifier.widthIn(min = 48.dp).padding(start = 6.dp))
     }
 }
 
@@ -417,7 +431,7 @@ private fun ResponseCurve(p: EqProfile) {
     val line = MaterialTheme.colorScheme.primary
     val grid = MaterialTheme.colorScheme.outlineVariant
     val freqs = remember { EqMath.plotFrequencies() }
-    Canvas(Modifier.fillMaxWidth().height(140.dp)) {
+    Canvas(Modifier.fillMaxWidth().height(140.dp).described("Response curve of ${p.name}")) {
         val minDb = -15f
         val maxDb = 15f
         fun y(db: Double) = (size.height * (1 - (db.toFloat() - minDb) / (maxDb - minDb))).coerceIn(0f, size.height)
@@ -442,10 +456,10 @@ private fun ResponseCurve(p: EqProfile) {
 }
 
 @Composable
-private fun ProfileMenu(label: String, lib: EqLibrary, includeDefault: Boolean, onPick: (String?) -> Unit) {
+private fun ProfileMenu(label: String, description: String, lib: EqLibrary, includeDefault: Boolean, onPick: (String?) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { open = true }) { Text(label) }
+        TextButton(onClick = { open = true }, modifier = Modifier.described(description)) { Text(label) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             if (includeDefault) {
                 DropdownMenuItem(text = { Text("Default (${lib.profile(lib.defaultProfileId)?.name ?: "Flat"})") }, onClick = { open = false; onPick(null) })
@@ -491,7 +505,7 @@ private fun DeviceRow(
             if (soundcore) TextButton(onClick = onSoundcore) { Text("Soundcore settings") }
             if (redmi) TextButton(onClick = onRedmi) { Text("Redmi Buds settings") }
         }
-        ProfileMenu("EQ", lib, includeDefault = true, onPick = onAssign)
+        ProfileMenu("EQ", "EQ profile for ${d.name}", lib, includeDefault = true, onPick = onAssign)
     }
 }
 

@@ -225,7 +225,7 @@ fun SonosExtrasSection(id: String, onAlarms: () -> Unit, onMessage: (String) -> 
         SectionLabel("Queue · ${q.size}")
         Column {
             q.take(50).forEach { item ->
-                Row(Modifier.fillMaxWidth().clickable { vm.playFrom(item) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Play from here") { vm.playFrom(item) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${item.position}.", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(end = 8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(item.title, style = MaterialTheme.typography.bodyMedium)
@@ -233,7 +233,7 @@ fun SonosExtrasSection(id: String, onAlarms: () -> Unit, onMessage: (String) -> 
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    TextButton(onClick = { vm.removeFromQueue(item) }) { Text("Remove") }
+                    TextButton(onClick = { vm.removeFromQueue(item) }, modifier = Modifier.described("Remove ${item.title}")) { Text("Remove") }
                 }
             }
             if (q.size > 50) Text("…and ${q.size - 50} more", style = MaterialTheme.typography.bodySmall)
