@@ -52,9 +52,12 @@ import com.timborja.tugma.bt.redmibuds.RedmiConfig
 import com.timborja.tugma.bt.redmibuds.TapType
 import com.timborja.tugma.sonos.Issue
 import com.timborja.tugma.sonos.Severity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class RedmiBudsViewModel(private val c: AppContainer, val address: String, name: String) : ViewModel() {
     var model by mutableStateOf(c.redmi.modelFor(address, name))
@@ -63,6 +66,7 @@ class RedmiBudsViewModel(private val c: AppContainer, val address: String, name:
         private set
     var message by mutableStateOf<String?>(null)
     private var device: RedmiBudsDevice? = null
+    private var connection: Job? = null
     private val idle = MutableStateFlow(RedmiBudsState())
     var state: StateFlow<RedmiBudsState> by mutableStateOf(idle)
         private set
@@ -77,20 +81,28 @@ class RedmiBudsViewModel(private val c: AppContainer, val address: String, name:
 
     fun connect() {
         val m = model ?: return
+        disconnect()
         connecting = true
-        viewModelScope.launch {
-            runCatching { c.redmi.connect(address, m) }
-                .onSuccess { d ->
-                    device = d
-                    state = d.state
-                    d.start(viewModelScope)
-                }
-                .onFailure { message = "Couldn't connect: ${it.message}" }
+        connection = viewModelScope.launch {
+            try {
+                val d = c.redmi.connect(address, m)
+                device = d
+                state = d.state
+                d.start(viewModelScope)
+            } catch (e: CancellationException) {
+                throw e // disconnect() already reset everything
+            } catch (e: Exception) {
+                message = "Couldn't connect: ${e.message}"
+            }
             connecting = false
         }
     }
 
+    /** Also gives up on a connection that's still being made, so it can't attach later with the old model. */
     fun disconnect() {
+        connection?.cancel()
+        connection = null
+        connecting = false
         device?.close()
         device = null
         state = idle
@@ -166,6 +178,11 @@ private fun RedmiSettings(vm: RedmiBudsViewModel, s: RedmiBudsState, m: RedmiBud
         Bud("Right", s.right)
         Bud("Case", s.case)
     }
+    Text(
+        "After you change something, Tugma shows what it sent. The earbuds don't confirm every change.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 
     if (m.ambientModes.isNotEmpty()) {
         SectionLabel("Noise control")
@@ -196,7 +213,7 @@ private fun RedmiSettings(vm: RedmiBudsViewModel, s: RedmiBudsState, m: RedmiBud
             RedmiConfig.EQ_BANDS_HZ.forEachIndexed { i, hz ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(if (hz >= 1000) "${hz / 1000}k" else "$hz", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(48.dp))
-                    Slider(value = vm.customEq[i].toFloat(), onValueChange = { vm.customEq[i] = it.toInt() }, valueRange = -6f..6f, steps = 11, modifier = Modifier.weight(1f))
+                    Slider(value = vm.customEq[i].toFloat(), onValueChange = { vm.customEq[i] = it.roundToInt() }, valueRange = -6f..6f, steps = 11, modifier = Modifier.weight(1f))
                     Text("%+d".format(vm.customEq[i]), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(36.dp))
                 }
             }
@@ -206,8 +223,8 @@ private fun RedmiSettings(vm: RedmiBudsViewModel, s: RedmiBudsState, m: RedmiBud
 
     if (m.toggles.isNotEmpty() || m.earDetection) {
         SectionLabel("Settings")
-        if (m.earDetection) ToggleRow("Pause when an earbud is removed", s.earDetection == true) { on -> vm.act { setEarDetection(on) } }
-        m.toggles.forEach { t -> ToggleRow(t.label, s.toggles[t] == true) { on -> vm.act { setToggle(t, on) } } }
+        if (m.earDetection) ToggleRow("Pause when an earbud is removed", s.earDetection) { on -> vm.act { setEarDetection(on) } }
+        m.toggles.forEach { t -> ToggleRow(t.label, s.toggles[t]) { on -> vm.act { setToggle(t, on) } } }
     }
 
     if (m.gestures.isNotEmpty() || m.longPressActions.isNotEmpty()) {
@@ -258,10 +275,13 @@ private fun Bud(label: String, b: BudBattery?) {
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun ToggleRow(label: String, checked: Boolean?, onChange: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            if (checked == null) Text("The earbuds haven't reported this one", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked == true, onCheckedChange = onChange)
     }
 }
 

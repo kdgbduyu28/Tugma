@@ -1,11 +1,20 @@
 package com.timborja.tugma.bt.redmibuds
 
+import com.timborja.tugma.bt.soundcore.BtTransport
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -167,5 +176,67 @@ class RedmiBudsDeviceTest {
         // Double tap can't be "nothing" on the 5 Pro (Gadgetbridge leaves NONE out there).
         assertFailsWith<IllegalArgumentException> { device.setGesture(TapType.DOUBLE, BudSide.LEFT, GestureAction.NONE.code) }
         device.close()
+    }
+
+    @Test
+    fun `earbuds dropping right after connecting end the session instead of crashing`() = runTest {
+        // Closed before the first write, as when the earbuds go back in the case during connect().
+        val fake = FakeRedmiBuds().apply { close() }
+        val device = RedmiBudsDevice(RedmiBudsModels.byName("Redmi Buds 5 Pro")!!, fake)
+        val session = CoroutineScope(Job() + StandardTestDispatcher(testScheduler))
+        device.start(session)
+        val s = device.state.first { !it.connected }
+        assertNotNull(s.error)
+        testScheduler.advanceUntilIdle()
+        assertTrue(session.isActive, "the failure must not cancel the scope that owns the session")
+    }
+
+    @Test
+    fun `a lost connection clears battery and settings and closes the socket`() = runTest {
+        val fake = FakeRedmiBuds()
+        val device = RedmiBudsDevice(RedmiBudsModels.byName("Redmi Buds 5 Pro")!!, fake)
+        device.start(backgroundScope)
+        device.state.first { it.authenticated && it.left != null && it.toggles.isNotEmpty() }
+        fake.close()
+        val s = device.state.first { !it.connected }
+        assertNotNull(s.error)
+        assertEquals(RedmiBudsState(error = s.error), s)
+        assertFails { fake.write(ByteArray(1)) }
+    }
+
+    @Test
+    fun `disconnecting on purpose isn't an error`() = runTest {
+        val device = RedmiBudsDevice(RedmiBudsModels.byName("Redmi Buds 5 Pro")!!, FakeRedmiBuds())
+        device.start(backgroundScope)
+        device.state.first { it.authenticated }
+        device.close()
+        testScheduler.runCurrent()
+        assertEquals(RedmiBudsState(), device.state.value)
+    }
+
+    @Test
+    fun `earbuds that never answer the handshake time out`() = runTest {
+        var closed = false
+        val silent = object : BtTransport {
+            private val nothing = Channel<ByteArray>()
+            override suspend fun write(bytes: ByteArray) = Unit
+            override suspend fun read(): ByteArray = nothing.receive()
+            override fun close() { closed = true; nothing.close() }
+        }
+        val device = RedmiBudsDevice(RedmiBudsModels.byName("Redmi Buds 5 Pro")!!, silent)
+        device.start(backgroundScope)
+        val s = device.state.first { it.error != null }
+        assertFalse(s.connected)
+        assertTrue("handshake" in s.error!!)
+        assertTrue(closed)
+        assertEquals(RedmiBudsDevice.HANDSHAKE_TIMEOUT_MILLIS, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `impossible battery percentages count as unknown`() {
+        assertEquals(BudBattery(100, false), RedmiParsers.battery(100))
+        assertNull(RedmiParsers.battery(101))
+        assertNull(RedmiParsers.battery(0x7F))
+        assertNull(RedmiParsers.battery(0xE5.toByte()), "101% and charging")
     }
 }

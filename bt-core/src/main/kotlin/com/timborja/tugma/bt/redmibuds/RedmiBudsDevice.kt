@@ -12,8 +12,12 @@ package com.timborja.tugma.bt.redmibuds
 import com.timborja.tugma.bt.soundcore.BtTransport
 import com.timborja.tugma.core.CommandLog
 import com.timborja.tugma.core.LogEntry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +26,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AmbientSound(val code: Int, val label: String) { OFF(0x00, "Off"), NOISE_CANCELLING(0x01, "Noise cancelling"), TRANSPARENCY(0x02, "Transparency") }
 enum class AncStrength(val code: Int, val label: String) { BALANCED(0x00, "Balanced"), LIGHT(0x01, "Light"), DEEP(0x02, "Deep"), ADAPTIVE(0x03, "Adaptive") }
@@ -244,8 +249,8 @@ object RedmiParsers {
         }
     }
 
-    /** Bit 7 = charging, low 7 bits = percent, 0xff = absent. */
-    fun battery(b: Byte): BudBattery? = (b.toInt() and 0xFF).let { if (it == 0xFF) null else BudBattery(it and 0x7F, it and 0x80 != 0) }
+    /** Bit 7 = charging, low 7 bits = percent, 0xff = absent. A percentage over 100 makes no sense, so it counts as unknown. */
+    fun battery(b: Byte): BudBattery? = (b.toInt() and 0xFF).let { if (it and 0x7F > 100) null else BudBattery(it and 0x7F, it and 0x80 != 0) }
 
     fun version(a: Byte, b: Byte): String {
         val x = a.toInt() and 0xFF
@@ -271,57 +276,85 @@ class RedmiBudsDevice(
     private val _state = MutableStateFlow(RedmiBudsState())
     val state: StateFlow<RedmiBudsState> = _state.asStateFlow()
     private var reader: Job? = null
+    private val ended = AtomicBoolean(false)
 
+    /** Runs the session in [scope] until the earbuds drop it or [close] is called. Call once. */
     fun start(scope: CoroutineScope) {
+        _state.value = RedmiBudsState(connected = true)
         reader = scope.launch {
-            _state.update { it.copy(connected = true, error = null) }
-            launch { request(Opcode.AUTH_CHALLENGE, byteArrayOf(0x01) + challenge()) }
+            val session = this
+            launch {
+                try {
+                    request(Opcode.AUTH_CHALLENGE, byteArrayOf(0x01) + challenge())
+                    delay(HANDSHAKE_TIMEOUT_MILLIS)
+                    if (!state.value.authenticated) end("The earbuds didn't finish the handshake. Check the model, then connect again.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    end(e.message ?: "Disconnected")
+                }
+                if (ended.get()) session.cancel()
+            }
             try {
                 while (isActive) decoder.feed(transport.read()).forEach { handle(it) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.update { it.copy(connected = false, error = e.message ?: "Disconnected") }
+                end(e.message ?: "Disconnected")
+            } finally {
+                end(null)
+                coroutineContext.cancelChildren()
             }
         }
     }
 
     fun close() {
+        end(null)
         reader?.cancel()
-        runCatching { transport.close() }
-        _state.update { it.copy(connected = false) }
     }
+
+    /** Closes the socket and forgets everything the earbuds reported; the first reason wins. */
+    private fun end(error: String?) {
+        if (!ended.compareAndSet(false, true)) return
+        runCatching { transport.close() }
+        _state.value = RedmiBudsState(error = error)
+    }
+
+    /** Changes the state only while connected, so a late reply can't bring old values back. */
+    private inline fun update(change: (RedmiBudsState) -> RedmiBudsState) = _state.update { if (it.connected) change(it) else it }
 
     // --- settings -------------------------------------------------------------------------
 
     suspend fun setAmbient(mode: AmbientSound) {
         require(mode in model.ambientModes) { "${mode.label} isn't available on ${model.name}" }
         request(Opcode.ANC, byteArrayOf(0x02, 0x04, mode.code.toByte()))
-        _state.update { it.copy(ambient = mode) }
+        update { it.copy(ambient = mode) }
     }
 
     suspend fun setAncStrength(s: AncStrength) {
         request(Opcode.SET_CONFIG, byteArrayOf(0x04, 0x00, RedmiConfig.EFFECT_STRENGTH.toByte(), RedmiConfig.STRENGTH_ANC.toByte(), s.code.toByte()))
-        _state.update { it.copy(ancStrength = s) }
+        update { it.copy(ancStrength = s) }
     }
 
     suspend fun setTransparencyStrength(s: TransparencyStrength) {
         request(Opcode.SET_CONFIG, byteArrayOf(0x04, 0x00, RedmiConfig.EFFECT_STRENGTH.toByte(), RedmiConfig.STRENGTH_TRANSPARENCY.toByte(), s.code.toByte()))
-        _state.update { it.copy(transparencyStrength = s) }
+        update { it.copy(transparencyStrength = s) }
     }
 
     suspend fun setEqPreset(p: EqPreset) {
         request(Opcode.SET_CONFIG, byteArrayOf(0x03, 0x00, RedmiConfig.EQ_PRESET.toByte(), p.code.toByte()))
-        _state.update { it.copy(eqPreset = p) }
+        update { it.copy(eqPreset = p) }
     }
 
     suspend fun setCustomEq(levelsDb: List<Int>) {
         require(levelsDb.size == RedmiConfig.EQ_BANDS_HZ.size) { "Custom EQ has 10 bands" }
         request(Opcode.SET_CONFIG, customEqPayload(levelsDb))
-        _state.update { it.copy(eqCurve = levelsDb.map { l -> l.coerceIn(-6, 6) }) }
+        update { it.copy(eqCurve = levelsDb.map { l -> l.coerceIn(-6, 6) }) }
     }
 
     suspend fun setToggle(t: Toggle, on: Boolean) {
         request(Opcode.SET_CONFIG, byteArrayOf(0x03, 0x00, t.config.toByte(), if (on) 1 else 0))
-        _state.update { it.copy(toggles = it.toggles + (t to on)) }
+        update { it.copy(toggles = it.toggles + (t to on)) }
     }
 
     /**
@@ -333,20 +366,20 @@ class RedmiBudsDevice(
         val allowed = if (tap == TapType.LONG) model.longPressActions.map { it.code } else model.gestures.firstOrNull { it.first == tap }?.second?.map { it.code }.orEmpty()
         require(code in allowed) { "${tap.label} can't be set to that on ${model.name}" }
         request(Opcode.SET_CONFIG, RedmiParsers.gesturePayload(tap, side, code))
-        _state.update { it.copy(gestures = it.gestures + ((tap to side) to code)) }
+        update { it.copy(gestures = it.gestures + ((tap to side) to code)) }
     }
 
     /** What a long press set to noise control cycles through: `[0x04, 0x00, LONG_GESTURES, left, right]`. */
     suspend fun setAmbientCycle(side: BudSide, cycle: AmbientCycle) {
         require(cycle in model.ambientCycles) { "${cycle.label} isn't available on ${model.name}" }
         request(Opcode.SET_CONFIG, RedmiParsers.ambientCyclePayload(side, cycle))
-        _state.update { it.copy(ambientCycle = it.ambientCycle + (side to cycle)) }
+        update { it.copy(ambientCycle = it.ambientCycle + (side to cycle)) }
     }
 
     /** The wire value is inverted: 0x00 means detection is on. */
     suspend fun setEarDetection(on: Boolean) {
         request(Opcode.ANC, byteArrayOf(0x02, 0x06, if (on) 0x00 else 0x01))
-        _state.update { it.copy(earDetection = on) }
+        update { it.copy(earDetection = on) }
     }
 
     /** Plays a sound from the earbuds (1 = left, 2 = right, 3 = both). */
@@ -368,7 +401,7 @@ class RedmiBudsDevice(
             }
             Opcode.AUTH_CONFIRM -> if (m.type != MessageType.RESPONSE) {
                 respond(m, byteArrayOf(0x01))
-                _state.update { it.copy(authenticated = true) }
+                update { it.copy(authenticated = true) }
                 val all = byteArrayOf(0xff.toByte(), 0xff.toByte(), 0xff.toByte(), 0xff.toByte())
                 request(Opcode.GET_DEVICE_INFO, all)
                 request(Opcode.GET_DEVICE_RUN_INFO, all)
@@ -395,10 +428,10 @@ class RedmiBudsDevice(
             val len = p[i].toInt() and 0xFF
             val index = p[i + 1].toInt() and 0xFF
             when (index) {
-                0x01 -> if (i + 5 < p.size) _state.update {
+                0x01 -> if (i + 5 < p.size) update {
                     it.copy(firmware = RedmiParsers.version(p[i + 2], p[i + 3]), firmware2 = RedmiParsers.version(p[i + 4], p[i + 5]))
                 }
-                0x03 -> if (i + 5 < p.size) _state.update {
+                0x03 -> if (i + 5 < p.size) update {
                     it.copy(hardware = "VID 0x%02X%02X, PID 0x%02X%02X".format(p[i + 2], p[i + 3], p[i + 4], p[i + 5]))
                 }
                 0x07 -> if (i + 4 < p.size) batteries(p[i + 2], p[i + 3], p[i + 4])
@@ -413,8 +446,8 @@ class RedmiBudsDevice(
         while (i + 2 < p.size) {
             val len = p[i].toInt() and 0xFF
             when (p[i + 1].toInt() and 0xFF) {
-                0x09 -> ambientOf(p[i + 2])?.let { a -> _state.update { it.copy(ambient = a) } }
-                0x0A -> _state.update { it.copy(earDetection = p[i + 2].toInt() == 0) }
+                0x09 -> ambientOf(p[i + 2])?.let { a -> update { it.copy(ambient = a) } }
+                0x0A -> update { it.copy(earDetection = p[i + 2].toInt() == 0) }
             }
             if (len == 0) break
             i += len + 1
@@ -427,7 +460,7 @@ class RedmiBudsDevice(
             val len = p[i].toInt() and 0xFF
             when (p[i + 1].toInt() and 0xFF) {
                 0x00 -> if (i + 4 < p.size) batteries(p[i + 2], p[i + 3], p[i + 4])
-                0x04 -> if (i + 2 < p.size) ambientOf(p[i + 2])?.let { a -> _state.update { it.copy(ambient = a) } }
+                0x04 -> if (i + 2 < p.size) ambientOf(p[i + 2])?.let { a -> update { it.copy(ambient = a) } }
             }
             if (len == 0) break
             i += len + 1
@@ -441,11 +474,13 @@ class RedmiBudsDevice(
             if ((p[i + 2].toInt() and 0xFF) == RedmiConfig.EFFECT_STRENGTH && i + 4 < p.size) {
                 val mode = ambientOf(p[i + 3])
                 val strength = p[i + 4].toInt() and 0xFF
-                _state.update {
+                update {
                     if (mode == AmbientSound.NOISE_CANCELLING) {
                         it.copy(ambient = mode, ancStrength = AncStrength.entries.firstOrNull { s -> s.code == strength } ?: it.ancStrength)
+                    } else if (mode != AmbientSound.TRANSPARENCY) {
+                        it.copy(ambient = mode ?: it.ambient)
                     } else {
-                        it.copy(ambient = mode ?: it.ambient, transparencyStrength = TransparencyStrength.entries.firstOrNull { s -> s.code == strength } ?: it.transparencyStrength)
+                        it.copy(ambient = mode, transparencyStrength = TransparencyStrength.entries.firstOrNull { s -> s.code == strength } ?: it.transparencyStrength)
                     }
                 }
             }
@@ -458,10 +493,10 @@ class RedmiBudsDevice(
         if (p.size < 4) return
         val v = p[3].toInt() and 0xFF
         when (val id = p[2].toInt() and 0xFF) {
-            RedmiConfig.EQ_PRESET -> _state.update { it.copy(eqPreset = EqPreset.entries.firstOrNull { e -> e.code == v }) }
+            RedmiConfig.EQ_PRESET -> update { it.copy(eqPreset = EqPreset.entries.firstOrNull { e -> e.code == v }) }
             RedmiConfig.EFFECT_STRENGTH -> if (p.size >= 5) {
                 val s = p[4].toInt() and 0xFF
-                _state.update {
+                update {
                     when (v) {
                         RedmiConfig.STRENGTH_ANC -> it.copy(ancStrength = AncStrength.entries.firstOrNull { e -> e.code == s })
                         RedmiConfig.STRENGTH_TRANSPARENCY -> it.copy(transparencyStrength = TransparencyStrength.entries.firstOrNull { e -> e.code == s })
@@ -469,18 +504,18 @@ class RedmiBudsDevice(
                     }
                 }
             }
-            RedmiConfig.GESTURES -> _state.update { it.copy(gestures = RedmiParsers.gestures(p)) }
-            RedmiConfig.LONG_GESTURES -> _state.update { it.copy(ambientCycle = RedmiParsers.ambientCycles(p)) }
+            RedmiConfig.GESTURES -> update { it.copy(gestures = RedmiParsers.gestures(p)) }
+            RedmiConfig.LONG_GESTURES -> update { it.copy(ambientCycle = RedmiParsers.ambientCycles(p)) }
             RedmiConfig.EQ_CURVE -> {
                 val levels = RedmiConfig.EQ_BANDS_HZ.indices.mapNotNull { b -> p.getOrNull(EQ_CURVE_FIRST_LEVEL + 3 * b)?.let(RedmiConfig::decodeLevel) }
-                if (levels.size == RedmiConfig.EQ_BANDS_HZ.size) _state.update { it.copy(eqCurve = levels) }
+                if (levels.size == RedmiConfig.EQ_BANDS_HZ.size) update { it.copy(eqCurve = levels) }
             }
-            else -> Toggle.entries.firstOrNull { it.config == id }?.let { t -> _state.update { it.copy(toggles = it.toggles + (t to (v == 1))) } }
+            else -> Toggle.entries.firstOrNull { it.config == id }?.let { t -> update { it.copy(toggles = it.toggles + (t to (v == 1))) } }
         }
     }
 
     private fun batteries(left: Byte, right: Byte, case: Byte) {
-        _state.update { it.copy(left = RedmiParsers.battery(left), right = RedmiParsers.battery(right), case = RedmiParsers.battery(case)) }
+        update { it.copy(left = RedmiParsers.battery(left), right = RedmiParsers.battery(right), case = RedmiParsers.battery(case)) }
     }
 
     private fun ambientOf(b: Byte) = AmbientSound.entries.firstOrNull { it.code == (b.toInt() and 0xFF) }
@@ -517,6 +552,9 @@ class RedmiBudsDevice(
     }
 
     companion object {
+        /** The handshake is a handful of short packets; this is generous. */
+        const val HANDSHAKE_TIMEOUT_MILLIS = 10_000L
+
         /** Index of the first band level in an EQ_CURVE reply, then every 3 bytes. */
         const val EQ_CURVE_FIRST_LEVEL = 12
 

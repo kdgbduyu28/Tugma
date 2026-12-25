@@ -107,6 +107,22 @@ class BtSnoopTest {
     }
 
     @Test
+    fun `a first fragment too short for the length doesn't use the previous packet's length`() {
+        val first = BtSnoop.Writer.rfcommPacket(0x0005, 0x0042, 4, ByteArray(40) { it.toByte() })
+        val second = BtSnoop.Writer.rfcommPacket(0x0005, 0x0042, 4, ByteArray(200) { it.toByte() })
+        val l2 = second.copyOfRange(5, second.size)
+        val file = BtSnoop.Writer.file(
+            listOf(
+                true to first,
+                true to BtSnoop.Writer.acl(0x0005, l2.copyOfRange(0, 1)),
+                true to BtSnoop.Writer.acl(0x0005, l2.copyOfRange(1, 100), pb = 0x1),
+                true to BtSnoop.Writer.acl(0x0005, l2.copyOfRange(100, l2.size), pb = 0x1),
+            ),
+        )
+        assertEquals(listOf(40, 200), BtSnoop.parse(file).map { it.bytes.size })
+    }
+
+    @Test
     fun `extracts GATT writes and notifications`() {
         val file = BtSnoop.Writer.file(
             listOf(

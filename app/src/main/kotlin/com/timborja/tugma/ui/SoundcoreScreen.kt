@@ -51,9 +51,12 @@ import com.timborja.tugma.bt.soundcore.SoundcoreState
 import com.timborja.tugma.bt.soundcore.TransparencyMode
 import com.timborja.tugma.sonos.Issue
 import com.timborja.tugma.sonos.Severity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class SoundcoreViewModel(private val c: AppContainer, address: String, name: String) : ViewModel() {
     val candidate = c.soundcore.candidate(address, name)
@@ -63,6 +66,7 @@ class SoundcoreViewModel(private val c: AppContainer, address: String, name: Str
         private set
     var message by mutableStateOf<String?>(null)
     private var device: SoundcoreDevice? = null
+    private var connection: Job? = null
     private val idle = MutableStateFlow(SoundcoreState())
     var state: StateFlow<SoundcoreState> by mutableStateOf(idle)
         private set
@@ -78,20 +82,28 @@ class SoundcoreViewModel(private val c: AppContainer, address: String, name: Str
 
     fun connect() {
         val m = model ?: return
+        disconnect()
         connecting = true
-        viewModelScope.launch {
-            runCatching { c.soundcore.connect(candidate.address, m) }
-                .onSuccess { d ->
-                    device = d
-                    state = d.state
-                    d.start(viewModelScope)
-                }
-                .onFailure { message = "Couldn't connect: ${it.message}" }
+        connection = viewModelScope.launch {
+            try {
+                val d = c.soundcore.connect(candidate.address, m)
+                device = d
+                state = d.state
+                d.start(viewModelScope)
+            } catch (e: CancellationException) {
+                throw e // disconnect() already reset everything
+            } catch (e: Exception) {
+                message = "Couldn't connect: ${e.message}"
+            }
             connecting = false
         }
     }
 
+    /** Also gives up on a connection that's still being made, so it can't attach later with the old model. */
     fun disconnect() {
+        connection?.cancel()
+        connection = null
+        connecting = false
         device?.close()
         device = null
         state = idle
@@ -180,22 +192,33 @@ private fun ConnectedSettings(vm: SoundcoreViewModel, state: SoundcoreState, mod
         }
     }
 
+    if (model.soundModesV1 || model.eq != EqKind.NONE) {
+        Text(
+            "After you change something, Tugma shows what it sent; the device only acknowledges receiving it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
     if (model.soundModesV1) {
-        val modes = state.soundModes ?: SoundModes()
+        // Until the device reports its mode, nothing is shown as selected; picking one still works.
+        val reported = state.soundModes
+        val modes = reported ?: SoundModes()
         SectionLabel("Sound mode")
+        if (reported == null) Text("The device hasn't reported its mode yet.", style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AmbientMode.entries.forEach { m ->
-                FilterChip(selected = modes.ambient == m, onClick = { vm.setModes(modes.copy(ambient = m)) }, label = { Text(m.label) })
+                FilterChip(selected = reported?.ambient == m, onClick = { vm.setModes(modes.copy(ambient = m)) }, label = { Text(m.label) })
             }
         }
-        if (modes.ambient == AmbientMode.NOISE_CANCELING) {
+        if (reported?.ambient == AmbientMode.NOISE_CANCELING) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NoiseCancelingMode.entries.filter { it != NoiseCancelingMode.CUSTOM }.forEach { m ->
                     FilterChip(selected = modes.noiseCanceling == m, onClick = { vm.setModes(modes.copy(noiseCanceling = m)) }, label = { Text(m.label) })
                 }
             }
         }
-        if (modes.ambient == AmbientMode.TRANSPARENCY) {
+        if (reported?.ambient == AmbientMode.TRANSPARENCY) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TransparencyMode.entries.forEach { m ->
                     FilterChip(selected = modes.transparency == m, onClick = { vm.setModes(modes.copy(transparency = m)) }, label = { Text(m.label) })
@@ -223,7 +246,7 @@ private fun ConnectedSettings(vm: SoundcoreViewModel, state: SoundcoreState, mod
                 Text(if (hz >= 1000) "${hz / 1000.0}k" else "$hz", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(52.dp))
                 Slider(
                     value = vm.customEq[i].toFloat(),
-                    onValueChange = { vm.customEq[i] = (it / 5).toInt() * 5 }, // 0.5 dB steps
+                    onValueChange = { vm.customEq[i] = (it / 5).roundToInt() * 5 }, // 0.5 dB steps
                     valueRange = SoundcoreEq.MIN_TENTHS.toFloat()..SoundcoreEq.MAX_TENTHS.toFloat(),
                     modifier = Modifier.weight(1f),
                 )

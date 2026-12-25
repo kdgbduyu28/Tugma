@@ -7,14 +7,20 @@ package com.timborja.tugma.bt.soundcore
 
 import com.timborja.tugma.core.CommandLog
 import com.timborja.tugma.core.LogEntry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AmbientMode(val byte: Int, val label: String) {
     NOISE_CANCELING(0, "Noise cancelling"), TRANSPARENCY(1, "Transparency"), NORMAL(2, "Normal");
@@ -156,16 +162,36 @@ class SoundcoreDevice(
     private val decoder = SoundcoreDecoder(Direction.INBOUND, model.checksum)
     private val _state = MutableStateFlow(SoundcoreState())
     val state: StateFlow<SoundcoreState> = _state.asStateFlow()
+    private val writeLock = Mutex()
     private var reader: Job? = null
+    private val ended = AtomicBoolean(false)
+    /** Charging flags, kept for when they arrive before the first battery level. */
+    private var charging: List<Boolean> = emptyList()
 
+    /** Runs the session in [scope] until the device drops it or [close] is called. Call once. */
     fun start(scope: CoroutineScope) {
+        _state.value = SoundcoreState(connected = true)
         reader = scope.launch {
-            _state.update { it.copy(connected = true, error = null) }
-            launch { requestAll() }
+            val session = this
+            launch {
+                try {
+                    requestAll()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    end(e.message ?: "Disconnected")
+                    session.cancel()
+                }
+            }
             try {
                 while (isActive) decoder.feed(transport.read()).forEach(::handle)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.update { it.copy(connected = false, error = e.message ?: "Disconnected") }
+                end(e.message ?: "Disconnected")
+            } finally {
+                end(null)
+                coroutineContext.cancelChildren()
             }
         }
     }
@@ -183,22 +209,31 @@ class SoundcoreDevice(
         check(model.soundModesV1) { "Sound modes aren't ported for ${model.name}" }
         send(SoundcoreRequests.setSoundModes(modes))
         // The device acks with an empty packet; reflect the change right away.
-        _state.update { it.copy(soundModes = modes) }
+        update { it.copy(soundModes = modes) }
     }
 
     suspend fun setEqualizer(presetId: Int, tenths: List<Int>) {
         check(model.eq != EqKind.NONE) { "Equalizer isn't ported for ${model.name}" }
         send(SoundcoreRequests.setEqualizer(presetId, tenths, model.eq.channels))
-        _state.update { it.copy(eq = EqSetting(presetId, List(model.eq.channels) { tenths })) }
+        update { it.copy(eq = EqSetting(presetId, List(model.eq.channels) { tenths })) }
     }
 
     fun close() {
+        end(null)
         reader?.cancel()
-        runCatching { transport.close() }
-        _state.update { it.copy(connected = false) }
     }
 
-    private suspend fun send(packet: SoundcorePacket) {
+    /** Closes the socket and forgets everything the device reported; the first reason wins. */
+    private fun end(error: String?) {
+        if (!ended.compareAndSet(false, true)) return
+        runCatching { transport.close() }
+        _state.value = SoundcoreState(error = error)
+    }
+
+    /** Changes the state only while connected, so a late reply can't bring old values back. */
+    private inline fun update(change: (SoundcoreState) -> SoundcoreState) = _state.update { if (it.connected) change(it) else it }
+
+    private suspend fun send(packet: SoundcorePacket) = writeLock.withLock {
         val bytes = SoundcoreFrames.encode(packet, model.checksum)
         record("→", packet, bytes)
         transport.write(bytes)
@@ -210,31 +245,33 @@ class SoundcoreDevice(
         if (body.isEmpty()) return // acknowledgement of a write
         when (p.command) {
             Commands.STATE -> if (model.fullState && model.id == "A3028") {
-                SoundcoreParsers.a3028State(body)?.let { s -> _state.update { s.copy(unknownCommands = it.unknownCommands) } }
+                SoundcoreParsers.a3028State(body)?.let { s -> update { s.copy(unknownCommands = it.unknownCommands) } }
             } else {
                 unknown(p)
             }
             Commands.BATTERY_LEVEL -> SoundcoreParsers.batteryLevels(body)?.let { levels ->
-                _state.update {
+                update {
                     it.copy(
-                        left = Battery(levels[0], it.left?.charging ?: false),
-                        right = levels.getOrNull(1)?.let { r -> Battery(r, it.right?.charging ?: false) } ?: it.right,
+                        left = Battery(levels[0], it.left?.charging ?: charging.getOrNull(0) ?: false),
+                        right = levels.getOrNull(1)?.let { r -> Battery(r, it.right?.charging ?: charging.getOrNull(1) ?: false) } ?: it.right,
                     )
                 }
             } ?: unknown(p)
             Commands.BATTERY_CHARGING -> SoundcoreParsers.charging(body)?.let { flags ->
-                _state.update {
+                charging = flags
+                // Without a level there's nothing to show yet: a made-up 0% would look like a flat battery.
+                update {
                     it.copy(
-                        left = (it.left ?: Battery(0, false)).copy(charging = flags[0]),
-                        right = flags.getOrNull(1)?.let { c -> (it.right ?: Battery(0, false)).copy(charging = c) } ?: it.right,
+                        left = it.left?.copy(charging = flags[0]),
+                        right = flags.getOrNull(1)?.let { c -> it.right?.copy(charging = c) } ?: it.right,
                     )
                 }
             } ?: unknown(p)
             Commands.SERIAL_AND_FIRMWARE -> SoundcoreParsers.serialAndFirmware(body)?.let { (fw, serial) ->
-                _state.update { it.copy(firmware = fw, serial = serial) }
+                update { it.copy(firmware = fw, serial = serial) }
             } ?: unknown(p)
             Commands.SOUND_MODES -> if (model.soundModesV1) {
-                SoundcoreParsers.soundModes(body)?.let { m -> _state.update { it.copy(soundModes = m) } } ?: unknown(p)
+                SoundcoreParsers.soundModes(body)?.let { m -> update { it.copy(soundModes = m) } } ?: unknown(p)
             } else {
                 unknown(p)
             }
@@ -243,7 +280,7 @@ class SoundcoreDevice(
     }
 
     private fun unknown(p: SoundcorePacket) {
-        _state.update { it.copy(unknownCommands = it.unknownCommands + p.command.toString()) }
+        update { it.copy(unknownCommands = it.unknownCommands + p.command.toString()) }
     }
 
     private fun record(arrow: String, p: SoundcorePacket, raw: ByteArray?) {

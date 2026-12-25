@@ -48,7 +48,6 @@ object BtSnoop {
 
         val out = mutableListOf<CapturedPayload>()
         val partial = mutableMapOf<Pair<Int, Boolean>, ByteArray>() // (handle, received) → L2CAP bytes so far
-        val expected = mutableMapOf<Pair<Int, Boolean>, Int>()
         while (true) {
             val record = try {
                 val originalLength = input.readInt()
@@ -81,10 +80,10 @@ object BtSnoop {
                 partial[key] = (partial[key] ?: continue) + chunk
             } else {
                 partial[key] = chunk
-                if (chunk.size >= 2) expected[key] = u16le(chunk, 0) + 4
             }
             val l2 = partial[key] ?: continue
-            val need = expected[key] ?: continue
+            if (l2.size < 2) continue // the L2CAP length itself was split
+            val need = u16le(l2, 0) + 4
             if (l2.size < need) continue
             partial.remove(key)
             decodeL2cap(l2.copyOfRange(0, need), handle, !received, ts, out)

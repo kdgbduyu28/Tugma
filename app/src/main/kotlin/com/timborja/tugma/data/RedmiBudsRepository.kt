@@ -2,6 +2,7 @@ package com.timborja.tugma.data
 
 import android.content.Context
 import androidx.core.content.edit
+import com.timborja.tugma.bt.BtAddress
 import com.timborja.tugma.bt.redmibuds.FakeRedmiBuds
 import com.timborja.tugma.bt.redmibuds.RedmiBudsDevice
 import com.timborja.tugma.bt.redmibuds.RedmiBudsModel
@@ -28,7 +29,7 @@ class RedmiBudsRepository(private val context: Context, private val log: Command
         if (address == DEMO_ADDRESS) {
             RedmiBudsDevice(model, FakeRedmiBuds(latencyMillis = 60), log, "demo-redmi")
         } else {
-            RedmiBudsDevice(model, openRfcomm(context, address, RedmiBudsUuids.CONTROL), log, address)
+            RedmiBudsDevice(model, openRfcomm(context, address, RedmiBudsUuids.CONTROL), log, BtAddress.masked(address))
         }
 
     companion object {
