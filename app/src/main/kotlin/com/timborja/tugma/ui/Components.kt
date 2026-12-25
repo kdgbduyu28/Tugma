@@ -1,5 +1,7 @@
 package com.timborja.tugma.ui
 
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -195,6 +197,12 @@ fun ConfirmPlanDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** Opens Android's share sheet, with the start of very long text left out. */
+fun Context.shareText(text: String, title: String) {
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ShareText.fit(text))
+    startActivity(Intent.createChooser(send, title))
 }
 
 /** Breaks a one-line SOAP body into readable lines without touching its content. */

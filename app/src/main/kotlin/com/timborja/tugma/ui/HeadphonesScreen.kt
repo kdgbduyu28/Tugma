@@ -153,13 +153,15 @@ class HeadphonesViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     fun import(uri: Uri) {
-        runCatching { c.eq.import(uri) }
-            .onSuccess { r ->
-                selectedId = r.profile.id
-                discard()
-                message = "Imported ${r.profile.name}" + if (r.warnings.isNotEmpty()) " (${r.warnings.size} warnings)" else ""
-            }
-            .onFailure { message = it.message ?: "Import failed" }
+        viewModelScope.launch {
+            runCatching { c.eq.import(uri) }
+                .onSuccess { r ->
+                    selectedId = r.profile.id
+                    discard()
+                    message = "Imported ${r.profile.name}" + if (r.warnings.isNotEmpty()) " (${r.warnings.size} warnings)" else ""
+                }
+                .onFailure { message = it.message ?: "Import failed" }
+        }
     }
 
     override fun onCleared() {

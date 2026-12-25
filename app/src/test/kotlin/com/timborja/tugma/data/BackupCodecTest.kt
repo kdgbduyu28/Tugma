@@ -55,8 +55,20 @@ class BackupCodecTest {
     }
 
     @Test
+    fun addressesOffTheLocalNetworkAreDropped() {
+        val b = BackupCodec.decode("""{"format":"tugma-backup","version":1,"manualHosts":["192.168.1.20:1400","8.8.8.8","evil.example",""]}""")
+        assertEquals(setOf("192.168.1.20:1400"), b.manualHosts)
+    }
+
+    @Test
+    fun unusableEqProfilesAreDropped() {
+        val b = BackupCodec.decode("""{"format":"tugma-backup","version":1,"eq":{"profiles":[{"id":"user:1","name":"Empty","preampDb":0,"bands":[]}]}}""")
+        assertEquals(emptyList<Any>(), b.eq?.profiles)
+    }
+
+    @Test
     fun rejectsOtherFiles() {
-        for (bad in listOf("hello", """{"format":"other"}""", """{"format":"tugma-backup","version":99}""", """{"format":"tugma-backup","version":1,"scenes":"nope"}""")) {
+        for (bad in listOf("hello", """{"format":["tugma-backup"]}""", """{"format":"other"}""", """{"format":"tugma-backup","version":99}""", """{"format":"tugma-backup","version":1,"scenes":"nope"}""")) {
             try {
                 BackupCodec.decode(bad)
                 fail("accepted $bad")

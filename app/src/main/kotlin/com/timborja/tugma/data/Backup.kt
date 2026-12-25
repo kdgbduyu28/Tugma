@@ -3,6 +3,7 @@ package com.timborja.tugma.data
 import com.timborja.tugma.core.Station
 import com.timborja.tugma.eq.EqLibrary
 import com.timborja.tugma.sonos.SonosScene
+import com.timborja.tugma.upnp.LanAddress
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -69,17 +70,17 @@ object BackupCodec {
         if (text.length > MAX_BYTES) throw BackupFormatException("That file is too large to be a Tugma backup")
         val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
             ?: throw BackupFormatException("That file isn't a Tugma backup (not JSON)")
-        if (root["format"]?.jsonPrimitive?.contentOrNull != FORMAT) throw BackupFormatException("That file isn't a Tugma backup")
-        val version = root["version"]?.jsonPrimitive?.intOrNull ?: 0
+        if ((root["format"] as? JsonPrimitive)?.contentOrNull != FORMAT) throw BackupFormatException("That file isn't a Tugma backup")
+        val version = (root["version"] as? JsonPrimitive)?.intOrNull ?: 0
         if (version > VERSION) throw BackupFormatException("This backup is from a newer Tugma (format $version); update the app first")
         fun <T> section(key: String, read: (kotlinx.serialization.json.JsonElement) -> T): T? =
             root[key]?.let { el -> runCatching { read(el) }.getOrElse { throw BackupFormatException("The $key section is damaged") } }
         return Backup(
-            eq = section("eq") { json.decodeFromJsonElement(EqLibrary.serializer(), it) },
+            eq = section("eq") { json.decodeFromJsonElement(EqLibrary.serializer(), it).sanitized() },
             stations = section("stations") { el -> json.decodeFromJsonElement(stations, el).filter { it.isValidUrl } },
             scenes = section("scenes") { json.decodeFromJsonElement(scenes, it) },
             manualHosts = section("manualHosts") { el ->
-                (el as JsonArray).mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { h -> h.isNotEmpty() && h.length <= 100 } }.toSet()
+                (el as JsonArray).mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { h -> h.length <= 100 && LanAddress.isLocal(h.substringBefore(':')) } }.toSet()
             },
             nicknames = section("nicknames") { el ->
                 el.jsonObject.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.trim()?.take(40)?.takeIf { k.contains('|') && it.isNotEmpty() }?.let { k to it } }.toMap()

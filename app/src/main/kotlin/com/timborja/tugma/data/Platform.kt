@@ -18,6 +18,18 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+
+/** Replaces the file in one step, so being killed halfway leaves the old content instead of a cut-off file that reads as empty. */
+internal fun File.writeTextAtomically(text: String) {
+    val tmp = File(parentFile, "$name.tmp")
+    FileOutputStream(tmp).use { out ->
+        out.write(text.toByteArray())
+        out.fd.sync()
+    }
+    if (!tmp.renameTo(this)) throw IOException("Couldn't save $name")
+}
 
 /** Simple preferences, exposed as flows so screens react to changes. */
 class Settings(context: Context) {
@@ -171,7 +183,7 @@ class SnapshotStore(context: Context) {
     val all: StateFlow<List<TopologySnapshot>> = _all.asStateFlow()
 
     fun save(snapshot: TopologySnapshot) {
-        File(dir, "${snapshot.id}.json").writeText(json.encodeToString(TopologySnapshot.serializer(), snapshot))
+        File(dir, "${snapshot.id}.json").writeTextAtomically(json.encodeToString(TopologySnapshot.serializer(), snapshot))
         _all.value = load()
     }
 

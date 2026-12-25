@@ -1,6 +1,5 @@
 package com.timborja.tugma.ui
 
-import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,9 +66,7 @@ fun DebugScreen() {
         actions = {
             IconButton(
                 onClick = {
-                    val text = shown.reversed().joinToString("\n") { it.toText() }
-                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-                    context.startActivity(Intent.createChooser(send, "Share log"))
+                    context.shareText(shown.reversed().joinToString("\n") { it.toText() }, "Share log")
                 },
                 enabled = shown.isNotEmpty(),
             ) { Icon(Icons.Outlined.Share, contentDescription = "Share log") }

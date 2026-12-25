@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import com.timborja.tugma.AppContainer
 import com.timborja.tugma.BuildConfig
+import com.timborja.tugma.core.readAtMost
 import com.timborja.tugma.data.Backup
 import com.timborja.tugma.data.BackupCodec
 import kotlinx.coroutines.launch
@@ -85,10 +86,7 @@ fun AboutScreen(onDiagnostics: () -> Unit) {
         if (uri != null) scope.launch {
             runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        val bytes = input.readNBytesCompat(BackupCodec.MAX_BYTES + 1)
-                        String(bytes, Charsets.UTF_8)
-                    } ?: error("Couldn't open the file")
+                    context.contentResolver.openInputStream(uri)?.use { it.readAtMost(BackupCodec.MAX_BYTES).toString(Charsets.UTF_8) } ?: error("Couldn't open the file")
                 }
             }.onSuccess(vm::read).onFailure { vm.message = it.message ?: "Couldn't read" }
         }
@@ -188,17 +186,6 @@ private fun SettingRow(title: String, body: String, checked: Boolean, onChange: 
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }
-}
-
-private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
-    val out = java.io.ByteArrayOutputStream()
-    val buf = ByteArray(8192)
-    while (out.size() < limit) {
-        val n = read(buf, 0, minOf(buf.size, limit - out.size()))
-        if (n < 0) break
-        out.write(buf, 0, n)
-    }
-    return out.toByteArray()
 }
 
 @Composable

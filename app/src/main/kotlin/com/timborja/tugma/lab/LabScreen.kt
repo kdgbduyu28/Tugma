@@ -1,7 +1,6 @@
 package com.timborja.tugma.lab
 
 import android.Manifest
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,6 +49,7 @@ import com.timborja.tugma.bt.lab.FramingAnalyzer
 import com.timborja.tugma.bt.lab.Hex
 import com.timborja.tugma.bt.redmibuds.RedmiBudsUuids
 import com.timborja.tugma.bt.soundcore.SoundcoreUuids
+import com.timborja.tugma.core.readAtMost
 import com.timborja.tugma.sonos.Issue
 import com.timborja.tugma.sonos.Severity
 import com.timborja.tugma.ui.IssueList
@@ -57,7 +57,10 @@ import com.timborja.tugma.ui.MonoBlock
 import com.timborja.tugma.ui.ScreenScaffold
 import com.timborja.tugma.ui.SectionLabel
 import com.timborja.tugma.ui.containerViewModel
+import com.timborja.tugma.ui.shareText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -94,21 +97,47 @@ class LabViewModel(private val c: AppContainer, private val context: android.app
         viewModelScope.launch { runCatching { block() }.onFailure { message = it.message ?: it.javaClass.simpleName } }
     }
 
+    private var connecting: Job? = null
+
     fun pickDevice(address: String) {
+        if (address != device) {
+            // Otherwise Send would keep writing to the device picked before.
+            disconnectRfcomm()
+            gatt.disconnect()
+        }
         device = address
-        uuids = rfcomm.uuids(address)
+        uuids = runCatching { rfcomm.uuids(address) }.getOrDefault(emptyList()) // the permission can be taken away
         uuid = uuids.firstOrNull()
     }
 
     fun refreshServices() {
         val d = device ?: return
-        viewModelScope.launch { uuids = rfcomm.refreshServices(d); if (uuid == null) uuid = uuids.firstOrNull() }
+        viewModelScope.launch {
+            val found = runCatching { rfcomm.refreshServices(d) }.onFailure { message = it.message }.getOrNull() ?: return@launch
+            if (device != d) return@launch // another device was picked meanwhile
+            uuids = found
+            if (uuid == null) uuid = found.firstOrNull()
+        }
     }
 
     fun connectRfcomm() {
         val d = device ?: return
         val u = uuid ?: return
-        viewModelScope.launch { runCatching { rfcomm.connect(viewModelScope, d, u, insecure) }.onFailure { message = "Couldn't connect: ${it.message}" } }
+        disconnectRfcomm()
+        connecting = viewModelScope.launch {
+            try {
+                rfcomm.connect(viewModelScope, d, u, insecure)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Couldn't connect: ${e.message}"
+            }
+        }
+    }
+
+    fun disconnectRfcomm() {
+        connecting?.cancel()
+        rfcomm.disconnect()
     }
 
     fun sendRfcomm() { val b = bytes() ?: return; guarded { rfcomm.send(b) } }
@@ -116,18 +145,27 @@ class LabViewModel(private val c: AppContainer, private val context: android.app
     fun connectGatt() { val d = device ?: return; runCatching { gatt.connect(d) }.onFailure { message = it.message } }
     fun writeGatt(ch: GattChar) { val b = bytes() ?: return; guarded { gatt.write(ch, b) } }
 
+    fun readGatt(ch: GattChar) { runCatching { gatt.read(ch) }.onFailure { message = it.message } }
+    fun subscribeGatt(ch: GattChar) { runCatching { gatt.subscribe(ch) }.onFailure { message = it.message } }
+
     fun scanUsb() { usbDevices = usb.devices() }
     fun openUsb(name: String) = usb.open(name) { message = it }
     fun usbOut() { val b = bytes() ?: return; guarded { usb.sendOut(b) } }
-    fun usbSetReport() { val b = bytes() ?: return; guarded { usb.setReport(b, reportId.toIntOrNull() ?: 0) } }
-    fun usbGetReport() = runCatching { usb.getReport(reportId.toIntOrNull() ?: 0, 64) }.onFailure { message = it.message }
+    fun usbSetReport() { val b = bytes() ?: return; val id = reportIdOrNull() ?: return; guarded { usb.setReport(b, id) } }
+    fun usbGetReport() {
+        val id = reportIdOrNull() ?: return
+        viewModelScope.launch { runCatching { usb.getReport(id, 64) }.onFailure { message = it.message } }
+    }
+
+    /** One byte on the wire; anything larger would spill into the report type. */
+    private fun reportIdOrNull(): Int? =
+        reportId.toIntOrNull()?.takeIf { it in 0..255 }.also { if (it == null) message = "The report id must be 0 to 255" }
 
     fun importCapture(uri: Uri) {
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Couldn't open the file")
-                    require(bytes.size <= 256 * 1024 * 1024) { "Capture is too large" }
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readAtMost(MAX_CAPTURE_BYTES) } ?: error("Couldn't open the file")
                     BtSnoop.parse(bytes)
                 }
             }.onSuccess {
@@ -145,6 +183,11 @@ class LabViewModel(private val c: AppContainer, private val context: android.app
         rfcomm.disconnect()
         gatt.disconnect()
         usb.close()
+    }
+
+    private companion object {
+        /** Read into memory whole, so well below what Android gives an app. */
+        const val MAX_CAPTURE_BYTES = 64 * 1024 * 1024
     }
 }
 
@@ -165,7 +208,7 @@ fun ProtocolLabScreen(onBack: () -> Unit) {
     var hasPermission by rememberSaveable { mutableStateOf(vm.hasBtPermission()) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { hasPermission = it }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importCapture) }
-    fun share(text: String) = context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share"))
+    fun share(text: String) = context.shareText(text, "Share")
 
     ScreenScaffold("Protocol lab", onBack = onBack, message = vm.message, onMessageShown = { vm.message = null }) { padding ->
         Column(
@@ -253,7 +296,7 @@ private fun RfcommSection(vm: LabViewModel) {
             Text("Insecure socket", style = MaterialTheme.typography.bodySmall)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (connected) OutlinedButton(onClick = vm.rfcomm::disconnect) { Text("Disconnect") }
+            if (connected) OutlinedButton(onClick = vm::disconnectRfcomm) { Text("Disconnect") }
             else Button(onClick = vm::connectRfcomm, enabled = vm.uuid != null) { Text("Connect") }
             Button(onClick = vm::sendRfcomm, enabled = connected && vm.armed) { Text("Send") }
         }
@@ -279,9 +322,9 @@ private fun BleSection(vm: LabViewModel) {
                     Text(ch.uuid.toString(), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                     Text(ch.props, style = MaterialTheme.typography.bodySmall)
                     Row {
-                        if ("read" in ch.props) TextButton(onClick = { vm.gatt.read(ch) }) { Text("Read") }
+                        if ("read" in ch.props) TextButton(onClick = { vm.readGatt(ch) }) { Text("Read") }
                         if ("write" in ch.props) TextButton(onClick = { vm.writeGatt(ch) }, enabled = vm.armed) { Text("Write hex") }
-                        if ("notify" in ch.props || "indicate" in ch.props) TextButton(onClick = { vm.gatt.subscribe(ch) }) { Text("Subscribe") }
+                        if ("notify" in ch.props || "indicate" in ch.props) TextButton(onClick = { vm.subscribeGatt(ch) }) { Text("Subscribe") }
                     }
                 }
             }
