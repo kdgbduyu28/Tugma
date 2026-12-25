@@ -27,7 +27,9 @@ import com.timborja.tugma.core.TransportState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,6 +78,8 @@ class RemoteService : Service() {
     }
 
     private fun start(b: Brand, i: String, n: String) {
+        // Drop the last speaker's volume level, or the next volume key would set the new speaker to it.
+        if (brand != b || id != i) volume = null
         brand = b
         id = i
         name = n
@@ -87,7 +91,7 @@ class RemoteService : Service() {
         poller = scope.launch {
             while (isActive) {
                 refresh()
-                delay(POLL_MILLIS)
+                delay(if (last == null) UNREACHABLE_POLL_MILLIS else POLL_MILLIS)
             }
         }
     }
@@ -101,6 +105,8 @@ class RemoteService : Service() {
     }
 
     private fun act(block: suspend PlaybackControl.() -> Unit) {
+        // A button on a leftover notification can start the service with no speaker to control.
+        if (id == null) return stopSelf()
         val c = control() ?: return
         scope.launch {
             runCatching { c.block() }
@@ -110,7 +116,11 @@ class RemoteService : Service() {
 
     private suspend fun refresh() {
         val c = control()
+        val askedBrand = brand
+        val askedId = id
         val status = c?.let { runCatching { it.status() }.getOrNull() }
+        currentCoroutineContext().ensureActive()
+        if (brand != askedBrand || id != askedId) return // switched speakers while this one was answering
         last = status
         val s = session ?: return
         val max = status?.maxVolume ?: 100
@@ -119,9 +129,9 @@ class RemoteService : Service() {
             val v = volume
             if (v == null || v.maxVolume != max) {
                 volume = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, max, current) {
-                    override fun onSetVolumeTo(value: Int) = setVolume(value.coerceIn(0, max))
+                    override fun onSetVolumeTo(value: Int) = setVolume(this, value.coerceIn(0, max))
                     override fun onAdjustVolume(direction: Int) {
-                        if (direction != 0) setVolume((currentVolume + direction * step(max)).coerceIn(0, max))
+                        if (direction != 0) setVolume(this, (currentVolume + direction * step(max)).coerceIn(0, max))
                     }
                 }.also(s::setPlaybackToRemote)
             } else {
@@ -159,8 +169,9 @@ class RemoteService : Service() {
     /** Volume buttons move a 0–100 speaker by 2, small ranges by 1. */
     private fun step(max: Int) = if (max >= 50) 2 else 1
 
-    private fun setVolume(value: Int) {
-        volume?.currentVolume = value
+    private fun setVolume(from: VolumeProvider, value: Int) {
+        if (from !== volume) return // the previous speaker's level; the new one's isn't known yet
+        from.currentVolume = value
         val c = control() ?: return
         scope.launch { runCatching { c.setVolume(value) } }
     }
@@ -214,6 +225,7 @@ class RemoteService : Service() {
         private const val CHANNEL = "remote"
         private const val NOTIFICATION_ID = 2
         private const val POLL_MILLIS = 5_000L
+        private const val UNREACHABLE_POLL_MILLIS = 20_000L
         private const val ACTION_START = "com.timborja.tugma.remote.START"
         private const val ACTION_PLAY_PAUSE = "com.timborja.tugma.remote.PLAY_PAUSE"
         private const val ACTION_NEXT = "com.timborja.tugma.remote.NEXT"

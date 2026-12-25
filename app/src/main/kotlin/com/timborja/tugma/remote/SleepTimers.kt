@@ -8,6 +8,7 @@ import android.content.Intent
 import androidx.core.content.edit
 import com.timborja.tugma.TugmaApp
 import com.timborja.tugma.core.Brand
+import com.timborja.tugma.core.SpeakerKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +38,20 @@ object SleepTimers {
     fun set(context: Context, brand: Brand, id: String, minutes: Int) {
         val at = System.currentTimeMillis() + minutes.coerceIn(1, 24 * 60) * 60_000L
         prefs(context).edit { putLong(key(brand, id), at) }
+        schedule(context, brand, id, at)
+    }
+
+    /** Alarms are lost when the phone restarts or the app updates: sets the pending ones again and forgets those that passed. */
+    fun restore(context: Context) {
+        val now = System.currentTimeMillis()
+        prefs(context).all.forEach { (key, at) ->
+            val speaker = SpeakerKey.parse(key)
+            if (speaker == null || at !is Long || at <= now) prefs(context).edit { remove(key) }
+            else schedule(context, speaker.first, speaker.second, at)
+        }
+    }
+
+    private fun schedule(context: Context, brand: Brand, id: String, at: Long) {
         context.getSystemService(AlarmManager::class.java)
             .setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, intent(context, brand, id))
     }
