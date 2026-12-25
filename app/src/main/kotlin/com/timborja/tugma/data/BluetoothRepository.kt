@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothCodecConfig
 import android.bluetooth.BluetoothCodecStatus
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
@@ -23,6 +24,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
@@ -54,6 +57,7 @@ class BluetoothRepository(private val context: Context) {
     private val manager = context.getSystemService(BluetoothManager::class.java)
     private val adapter: BluetoothAdapter? get() = manager?.adapter
 
+    private val refreshing = Mutex()
     private val _state = MutableStateFlow(BluetoothUi())
     val state: StateFlow<BluetoothUi> = _state.asStateFlow()
 
@@ -62,15 +66,15 @@ class BluetoothRepository(private val context: Context) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("MissingPermission") // guarded by hasPermission()
-    suspend fun refresh() {
+    suspend fun refresh() = refreshing.withLock {
         val a = adapter
         if (!hasPermission() || a == null) {
-            _state.value = _state.value.copy(permissionGranted = hasPermission(), adapterOn = a?.isEnabled == true, devices = emptyList())
-            return
+            _state.value = _state.value.copy(permissionGranted = hasPermission(), adapterOn = a?.isEnabled == true, devices = emptyList(), announcedCodec = null)
+            return@withLock
         }
         if (!a.isEnabled) {
-            _state.value = _state.value.copy(permissionGranted = true, adapterOn = false, devices = emptyList())
-            return
+            _state.value = _state.value.copy(permissionGranted = true, adapterOn = false, devices = emptyList(), announcedCodec = null)
+            return@withLock
         }
         val connected = buildSet {
             for (profile in listOf(BluetoothProfile.A2DP, BluetoothProfile.HEADSET) + if (Build.VERSION.SDK_INT >= 33) listOf(BluetoothProfile.LE_AUDIO) else emptyList()) {
@@ -88,26 +92,37 @@ class BluetoothRepository(private val context: Context) {
                 )
             }
             .sortedWith(compareBy({ !it.connected }, { it.name.lowercase() }))
+        val codecs = supportedCodecs()
         _state.value = _state.value.copy(
             permissionGranted = true,
             adapterOn = true,
             devices = devices,
-            supportedCodecs = supportedCodecs(),
+            supportedCodecs = codecs,
+            announcedCodec = _state.value.announcedCodec.takeIf { connected.isNotEmpty() },
         )
     }
 
-    /** Listens for Android's codec-change broadcast; call the returned function to stop. */
-    fun listenForCodecChanges(): () -> Unit {
+    /**
+     * Listens for Android's codec-change broadcast, and calls [onDevicesChanged] when Bluetooth is
+     * switched on or off or a device connects or disconnects. Call the returned function to stop.
+     */
+    fun listenForChanges(onDevicesChanged: () -> Unit): () -> Unit {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
+                if (intent.action != CODEC_CONFIG_CHANGED) return onDevicesChanged()
                 if (Build.VERSION.SDK_INT < 33) return
                 val status = intent.getParcelableExtra(BluetoothCodecStatus.EXTRA_CODEC_STATUS, BluetoothCodecStatus::class.java)
                 val config = status?.codecConfig ?: return
                 _state.value = _state.value.copy(announcedCodec = describe(config))
             }
         }
-        // Hidden action string; Android may deliver it only to privileged apps. Harmless if it never arrives.
-        ContextCompat.registerReceiver(context, receiver, IntentFilter(CODEC_CONFIG_CHANGED), ContextCompat.RECEIVER_EXPORTED)
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+            // Hidden action string; Android may deliver it only to privileged apps. Harmless if it never arrives.
+            addAction(CODEC_CONFIG_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         return { runCatching { context.unregisterReceiver(receiver) } }
     }
 

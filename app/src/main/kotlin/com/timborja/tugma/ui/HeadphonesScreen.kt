@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewModelScope
 import com.timborja.tugma.AppContainer
 import com.timborja.tugma.data.BtAudioDevice
@@ -104,7 +105,7 @@ class HeadphonesViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch { c.bluetooth.refresh() }
     }
 
-    fun listenForCodec(): () -> Unit = c.bluetooth.listenForCodecChanges()
+    fun listenForBluetooth(): () -> Unit = c.bluetooth.listenForChanges(::refreshBluetooth)
 
     fun setEnabled(on: Boolean) = c.eq.setEnabled(on)
 
@@ -192,8 +193,13 @@ fun HeadphonesScreen(
 
     LaunchedEffect(out.key) { vm.refreshBluetooth() }
     DisposableEffect(Unit) {
-        val stop = vm.listenForCodec()
+        val stop = vm.listenForBluetooth()
         onDispose { stop() }
+    }
+    // Pairing, and allowing Nearby devices, happen in Android's settings.
+    LifecycleResumeEffect(Unit) {
+        vm.refreshBluetooth()
+        onPauseOrDispose { }
     }
 
     val shown = vm.shown(lib, out)
